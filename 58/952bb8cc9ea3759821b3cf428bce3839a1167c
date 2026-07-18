@@ -1,0 +1,85 @@
+README.md
+  s_4dabe5f8d58faa::t_f230d92bd67f74 61-71,88
+flowai-studio-backend/.env.example
+  s_2da098ef53bb34::t_3ef8c4440402cf 36-44
+flowai-studio-backend/package-lock.json
+  s_2da098ef53bb34::t_58f87e84f94c8d 27,959-964,4171-4179,4522-4530,6146-6167,8557-8577,9171-9176
+flowai-studio-backend/package.json
+  s_2da098ef53bb34::t_549123aed959dc 41
+flowai-studio-backend/prisma/schema.prisma
+  s_2da098ef53bb34::t_3cd2366da2bf31 78,95-98,107,109-110,114-143
+flowai-studio-backend/src/common/services/resilience.service.ts
+  s_2da098ef53bb34::t_c5d9e8deb74ea3 1-106
+flowai-studio-backend/src/config/env.config.ts
+  s_2da098ef53bb34::t_7cb1f78d0fb21d 37-45
+flowai-studio-backend/src/modules/ai/ai.service.ts
+  s_2da098ef53bb34::t_633bccc68eb879 20-25,50,95,157-158,162-168,175,183,420-423,447,450-459
+flowai-studio-backend/src/modules/rag/services/rag.service.ts
+  s_2da098ef53bb34::t_655cf825afe88e 321,340-348,380-383,390,398-408
+flowai-studio-backend/src/modules/workflow/services/node-executor.factory.ts
+  s_2da098ef53bb34::t_b50c8552f9e65a 10,24,33
+flowai-studio-backend/src/modules/workflow/services/node-executors/agent-node.executor.ts
+  s_2da098ef53bb34::t_29d3a5292e0d23 1-30
+flowai-studio-backend/src/modules/workflow/services/node-executors/llm-node.executor.ts
+  s_2da098ef53bb34::t_f331586ada1b22 9-13,15,27-28,31
+flowai-studio-backend/src/modules/workflow/services/node-executors/rag-node.executor.ts
+  s_2da098ef53bb34::t_0376d593b7ff74 4-5,9,13,17-26,28
+flowai-studio-backend/src/modules/workflow/services/workflow-executor.service.ts
+  s_2da098ef53bb34::t_24c47508862a53 1,3,8-9,12-13,17,20-25,28-40,42-149,151-177,179,181-186,188-189,191-197,199-206,208-211,214-220,223-225,227-232
+flowai-studio-backend/src/modules/workflow/types/index.ts
+  s_2da098ef53bb34::t_5e3cb4e92869c8 2-6
+flowai-studio-backend/src/modules/workflow/workflow.controller.ts
+  s_2da098ef53bb34::t_75803d70590075 46-60,93,106,124
+flowai-studio-backend/src/modules/workflow/workflow.module.ts
+  s_2da098ef53bb34::t_839481bca11e69 17-18,34-35
+flowai-studio-frontend/src/components/workflow/ConfigPanel.tsx
+  s_2da098ef53bb34::t_91117e7df76300 3,70-73,93-108,125-127,131-136
+flowai-studio-frontend/src/components/workflow/NodePanel.tsx
+  s_2da098ef53bb34::t_63a13453cc3588 11,26
+flowai-studio-frontend/src/components/workflow/RunPanel.css
+  s_2da098ef53bb34::t_8e74a32ca3434e 171-188
+flowai-studio-frontend/src/components/workflow/RunPanel.tsx
+  s_2da098ef53bb34::t_1df7d57092831c 1,27-33,39-42,64-65,163-178,206,221-242
+flowai-studio-frontend/src/components/workflow/WorkflowCanvas.css
+  s_2da098ef53bb34::t_86e018e87e1310 135-144
+flowai-studio-frontend/src/components/workflow/WorkflowCanvas.tsx
+  s_2da098ef53bb34::t_4274036b519444 1,6-7,9-10,20,33,45-46,52-56,64-65,90-96,139-152,166-169,175-180
+flowai-studio-frontend/src/components/workflow/nodes/AgentNode.tsx
+  s_2da098ef53bb34::t_53afe15cddf8b8 1-14
+flowai-studio-frontend/src/store/slices/workflowSlice.ts
+  s_2da098ef53bb34::t_5ebb3a1dea5722 2,25-31,56-61,64-66,77-83,95-99,101-105,108-109,113-114,118-119,126-127,166-167,176-177,189-194,198,202-204,220-222,224-225,248,318-361
+flowai-studio-frontend/src/types/index.ts
+  s_2da098ef53bb34::t_c7d84d318b9dfc 47,63,71-80,86-87,108,119,127,219,229-256
+flowai-studio-frontend/src/utils/axios.ts
+  s_2da098ef53bb34::t_f205c8ee6bc794 3-17,37-41,43-45,58-61,170
+package.json
+  s_4dabe5f8d58faa::t_002b66c1258aee 1-11
+scripts/dev.mjs
+  s_4dabe5f8d58faa::t_0b718cf5755c6e 1-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "58952bb8cc9ea3759821b3cf428bce3839a1167c",
+  "prompts": {},
+  "sessions": {
+    "s_2da098ef53bb34": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "019f75e2-79a1-7a52-a6af-2d676f8aa6c3",
+        "model": "unknown"
+      },
+      "human_author": "zhouxiaobiao <zhouxiaobiao@bytedance.com>"
+    },
+    "s_4dabe5f8d58faa": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "019f75d1-6f0a-7f11-a6a0-37a4bb4ba2fa",
+        "model": "unknown"
+      },
+      "human_author": "zhouxiaobiao <zhouxiaobiao@bytedance.com>"
+    }
+  },
+  "attestation_metadata": {},
+  "remote_transcripts": {}
+}
