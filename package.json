@@ -1,0 +1,11 @@
+{
+  "name": "flowai-studio",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "npm run dev",
+    "build": "npm --prefix flowai-studio-backend run build && npm --prefix flowai-studio-frontend run build",
+    "install:all": "npm --prefix flowai-studio-backend install && npm --prefix flowai-studio-frontend install"
+  }
+}

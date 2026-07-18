@@ -58,7 +58,17 @@ FlowAI Studio 是一个先进的全栈可视化 AI 应用低代码编排平台�
 - Node.js (v18.0.0 或更高版本)
 - npm (v9.0.0 或更高版本)
 
-### 2. 后端配置与启动
+### 2. 一键启动（推荐）
+```bash
+# 首次运行时安装前后端依赖
+npm run install:all
+
+# 同时启动后端和前端开发服务器
+npm run dev
+```
+启动完成后，前端地址为 http://localhost:5173，后端地址为 http://localhost:3000。
+
+### 3. 后端配置与启动
 ```bash
 cd flowai-studio-backend
 # 安装项目依赖
@@ -75,7 +85,7 @@ npm run start:dev
 ```
 *注意：默认使用火山引擎方舟。请在 .env 文件中填入有效的 ARK_API_KEY 或 LLM_API_KEY，并确认 LLM_MODEL/ARK_MODEL 是方舟控制台里已开通的模型，或 ep- 开头的推理接入点 ID。RAG 向量化默认使用 Ark/豆包 embedding，可通过 EMBEDDING_MODEL 配置模型或推理接入点。*
 
-### 3. 前端配置与启动
+### 4. 前端配置与启动
 ```bash
 cd flowai-studio-frontend
 # 安装项目依赖

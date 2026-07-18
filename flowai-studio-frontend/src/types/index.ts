@@ -44,7 +44,7 @@ export interface CreateAppForm {
 }
 
 // 工作流相关类型
-export type NodeType = 'start' | 'userInput' | 'llm' | 'rag' | 'skill' | 'condition' | 'output'
+export type NodeType = 'start' | 'userInput' | 'llm' | 'agent' | 'rag' | 'skill' | 'condition' | 'output'
 
 export interface BaseNodeData {
   label: string
@@ -60,6 +60,7 @@ export interface UserInputNodeData extends BaseNodeData {
 }
 
 export interface LLMNodeData extends BaseNodeData {
+  provider?: 'ark' | 'qwen'
   model: string
   systemPrompt: string
   userPrompt: string
@@ -67,11 +68,23 @@ export interface LLMNodeData extends BaseNodeData {
   maxTokens: number
 }
 
+export interface AgentNodeData extends BaseNodeData {
+  provider?: 'ark' | 'qwen'
+  role: string
+  goal: string
+  model: string
+  instructions: string
+  maxIterations: number
+  toolIds: string[]
+}
+
 export interface RAGNodeData extends BaseNodeData {
   knowledgeBaseId: string
   query: string
   topK: number
   similarityThreshold: number
+  strategy?: 'hybrid' | 'vector' | 'keyword'
+  cacheTtl?: number
 }
 
 export interface SkillNodeData extends BaseNodeData {
@@ -92,6 +105,7 @@ export type WorkflowNodeData =
   | StartNodeData 
   | UserInputNodeData 
   | LLMNodeData 
+  | AgentNodeData
   | RAGNodeData 
   | SkillNodeData 
   | ConditionNodeData 
@@ -102,6 +116,7 @@ export interface WorkflowNode {
   type: NodeType
   position: { x: number; y: number }
   data: WorkflowNodeData
+  selected?: boolean
 }
 
 export interface WorkflowEdge {
@@ -109,6 +124,7 @@ export interface WorkflowEdge {
   source: string
   target: string
   label?: string
+  selected?: boolean
 }
 
 export interface Workflow {
@@ -200,7 +216,7 @@ export interface ToolCall {
 }
 
 // 节点执行状态
-export type NodeExecutionStatus = 'pending' | 'running' | 'success' | 'failed'
+export type NodeExecutionStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'cancelled'
 
 export interface NodeExecution {
   nodeId: string
@@ -209,5 +225,33 @@ export interface NodeExecution {
   outputs?: Record<string, unknown>
   error?: string
   startedAt?: string
+  completedAt?: string
+  duration?: number
+  spanId?: string
+  output?: unknown
+  usage?: TokenUsage
+}
+
+export interface TokenUsage {
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  estimatedCost: number
+}
+
+export interface ExecutionLog {
+  timestamp: string
+  level: string
+  message: string
+  nodeId?: string
+}
+
+export interface WorkflowExecutionSummary extends TokenUsage {
+  id: string
+  traceId: string
+  status: string
+  duration?: number
+  error?: string
+  startedAt: string
   completedAt?: string
 }

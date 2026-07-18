@@ -75,6 +75,7 @@ model Workflow {
 // 工作流执行记录表
 model WorkflowExecution {
   id     String @id @default(uuid())
+  traceId String @unique @default(uuid())
   status String @default("pending") // pending, running, success, failed, cancelled
   
   // 输入参数
@@ -91,6 +92,10 @@ model WorkflowExecution {
   
   // 执行耗时(ms)
   duration Int?
+  inputTokens  Int @default(0)
+  outputTokens Int @default(0)
+  totalTokens  Int @default(0)
+  estimatedCost Float @default(0)
   
   startedAt   DateTime  @default(now())
   completedAt DateTime?
@@ -99,8 +104,41 @@ model WorkflowExecution {
   // 外键
   workflowId String
   workflow   Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  spans      ExecutionSpan[]
 
+  @@index([workflowId, createdAt])
+  @@index([status])
   @@map("workflow_executions")
+}
+
+// 一次工作流执行中的节点级 Trace Span
+model ExecutionSpan {
+  id          String   @id @default(uuid())
+  traceId     String
+  spanId      String   @unique @default(uuid())
+  parentSpanId String?
+  nodeId      String
+  nodeType    String
+  nodeName    String?
+  status      String   @default("running")
+  input       String?
+  output      String?
+  logs        String?
+  error       String?
+  duration    Int?
+  inputTokens Int      @default(0)
+  outputTokens Int     @default(0)
+  totalTokens Int      @default(0)
+  estimatedCost Float  @default(0)
+  startedAt   DateTime @default(now())
+  completedAt DateTime?
+
+  executionId String
+  execution   WorkflowExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId, startedAt])
+  @@index([traceId])
+  @@map("execution_spans")
 }
 
 // 知识库表

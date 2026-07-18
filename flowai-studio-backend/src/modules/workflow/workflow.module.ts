@@ -14,6 +14,8 @@ import { PrismaModule } from '../../common/modules/prisma.module';
 import { RAGModule } from '../rag/rag.module';
 import { SkillModule } from '../skill/skill.module';
 import { AiModule } from '../ai/ai.module';
+import { ResilienceService } from '../../common/services/resilience.service';
+import { AgentNodeExecutor } from './services/node-executors/agent-node.executor';
 
 @Module({
   imports: [PrismaModule, RAGModule, SkillModule, forwardRef(() => AiModule)],
@@ -29,6 +31,8 @@ import { AiModule } from '../ai/ai.module';
     SkillNodeExecutor,
     ConditionNodeExecutor,
     OutputNodeExecutor,
+    ResilienceService,
+    AgentNodeExecutor,
   ],
   exports: [WorkflowExecutorService],
 })

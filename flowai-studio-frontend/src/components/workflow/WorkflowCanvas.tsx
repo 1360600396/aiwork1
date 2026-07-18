@@ -1,10 +1,13 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { ReactFlow, 
   Background, 
   Controls, 
   MiniMap, 
-  useReactFlow
+  useReactFlow,
+  Panel
 } from '@xyflow/react'
+import { Button, Tooltip } from 'antd'
+import { CopyOutlined, DeleteOutlined, RedoOutlined, UndoOutlined } from '@ant-design/icons'
 import '@xyflow/react/dist/style.css'
 import { useStore } from '../../store'
 import StartNode from './nodes/StartNode'
@@ -14,6 +17,7 @@ import RAGNode from './nodes/RAGNode'
 import SkillNode from './nodes/SkillNode'
 import ConditionNode from './nodes/ConditionNode'
 import OutputNode from './nodes/OutputNode'
+import AgentNode from './nodes/AgentNode'
 import { NodeType, WorkflowNode } from '../../types'
 import './WorkflowCanvas.css'
 
@@ -26,6 +30,7 @@ const nodeTypes = {
   skill: SkillNode,
   condition: ConditionNode,
   output: OutputNode,
+  agent: AgentNode,
 }
 
 const createNodeData = (type: NodeType): WorkflowNode['data'] => {
@@ -37,11 +42,17 @@ const createNodeData = (type: NodeType): WorkflowNode['data'] => {
     case 'llm':
       return {
         label: '大模型',
-        model: 'doubao-seed-1-6-250615',
+        provider: 'qwen',
+        model: 'qwen-turbo',
         systemPrompt: '',
         userPrompt: '',
         temperature: 0.7,
         maxTokens: 1024,
+      }
+    case 'agent':
+      return {
+        label: '智能体', role: '任务执行专家', goal: '', provider: 'qwen', model: 'qwen-turbo',
+        instructions: '', maxIterations: 3, toolIds: [],
       }
     case 'rag':
       return {
@@ -50,6 +61,8 @@ const createNodeData = (type: NodeType): WorkflowNode['data'] => {
         query: '',
         topK: 3,
         similarityThreshold: 0.7,
+        strategy: 'hybrid',
+        cacheTtl: 60,
       }
     case 'skill':
       return {
@@ -74,7 +87,13 @@ const WorkflowCanvas: React.FC = () => {
     onConnect,
     setNodes,
     setSelectedNode, 
-    executionStates 
+    executionStates,
+    historyPast,
+    historyFuture,
+    undo,
+    redo,
+    duplicateSelected,
+    deleteSelected,
   } = useStore()
 
   const reactFlowWrapper = useRef<HTMLDivElement>(null)
@@ -117,6 +136,20 @@ const WorkflowCanvas: React.FC = () => {
     [screenToFlowPosition, nodes, setNodes]
   )
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement
+      if (['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable) return
+      const command = event.metaKey || event.ctrlKey
+      if (command && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo() }
+      else if (command && event.key.toLowerCase() === 'y') { event.preventDefault(); redo() }
+      else if (command && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelected() }
+      else if (event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); deleteSelected() }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [undo, redo, duplicateSelected, deleteSelected])
+
   return (
     <div className="workflow-canvas" ref={reactFlowWrapper}>
       <ReactFlow
@@ -130,11 +163,21 @@ const WorkflowCanvas: React.FC = () => {
         onDrop={onDrop}
         nodeTypes={nodeTypes}
         fitView
+        selectionOnDrag
+        panOnDrag={[1, 2]}
+        multiSelectionKeyCode={["Meta", "Control", "Shift"]}
+        deleteKeyCode={null}
         attributionPosition="top-right"
       >
         <Background color="#f0f0f0" gap={16} />
         <Controls />
         <MiniMap />
+        <Panel position="top-left" className="canvas-toolbar">
+          <Tooltip title="撤销 (⌘/Ctrl+Z)"><Button size="small" icon={<UndoOutlined />} disabled={!historyPast.length} onClick={undo} /></Tooltip>
+          <Tooltip title="重做 (⌘/Ctrl+Y)"><Button size="small" icon={<RedoOutlined />} disabled={!historyFuture.length} onClick={redo} /></Tooltip>
+          <Tooltip title="复制选中节点 (⌘/Ctrl+D)"><Button size="small" icon={<CopyOutlined />} onClick={duplicateSelected} /></Tooltip>
+          <Tooltip title="删除选中内容"><Button size="small" danger icon={<DeleteOutlined />} onClick={deleteSelected} /></Tooltip>
+        </Panel>
       </ReactFlow>
     </div>
   )

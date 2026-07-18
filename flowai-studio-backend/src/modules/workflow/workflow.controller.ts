@@ -43,6 +43,21 @@ export class WorkflowController {
     return this.workflowService.findByApp(userId, appId);
   }
 
+  @Get(':id/executions')
+  listExecutions(@CurrentUser('userId') userId: string, @Param('id') id: string) {
+    return this.workflowExecutorService.listExecutions(id, userId);
+  }
+
+  @Get('executions/:executionId/detail')
+  getExecution(@CurrentUser('userId') userId: string, @Param('executionId') executionId: string) {
+    return this.workflowExecutorService.getExecution(executionId, userId);
+  }
+
+  @Post('executions/:executionId/cancel')
+  cancelExecution(@CurrentUser('userId') userId: string, @Param('executionId') executionId: string) {
+    return this.workflowExecutorService.cancelExecution(executionId, userId);
+  }
+
   @Get(':id')
   findOne(
     @CurrentUser('userId') userId: string,
@@ -75,7 +90,7 @@ export class WorkflowController {
     @Body() runWorkflowDto: RunWorkflowDto,
   ) {
     // 校验权限等逻辑...
-    return this.workflowExecutorService.executeWorkflow(id, runWorkflowDto);
+    return this.workflowExecutorService.executeWorkflow(id, runWorkflowDto, undefined, userId);
   }
 
   @Post(':id/run/stream')
@@ -88,6 +103,7 @@ export class WorkflowController {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
 
     const sseSubject = new Subject<any>();
     
@@ -105,7 +121,7 @@ export class WorkflowController {
     });
 
     try {
-      await this.workflowExecutorService.executeWorkflow(id, runWorkflowDto, sseSubject);
+      await this.workflowExecutorService.executeWorkflow(id, runWorkflowDto, sseSubject, userId);
       sseSubject.complete();
     } catch (error) {
       sseSubject.error(error);

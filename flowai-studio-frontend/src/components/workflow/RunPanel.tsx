@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Input, Empty } from 'antd'
 import {
   PlayCircleOutlined,
@@ -24,10 +24,21 @@ const RunPanel: React.FC = () => {
     streamRunWorkflow,
     setExecutionStatus,
     clearExecutionStates,
+    cancelExecution,
+    currentExecutionId,
+    currentTraceId,
+    executionLogs,
+    executionUsage,
+    executionHistory,
+    fetchExecutionHistory,
   } = useStore()
 
   const [inputsText, setInputsText] = useState('{"question": "你好，请介绍一下自己"}')
   const [isRunning, setIsRunning] = useState(false)
+
+  useEffect(() => {
+    if (currentWorkflow?.id) fetchExecutionHistory(currentWorkflow.id).catch(() => undefined)
+  }, [currentWorkflow?.id, executionStatus, fetchExecutionHistory])
 
   const handleRun = async () => {
     const workflowId = currentWorkflow?.id
@@ -50,9 +61,9 @@ const RunPanel: React.FC = () => {
     }
   }
 
-  const handleStop = () => {
+  const handleStop = async () => {
+    await cancelExecution().catch(() => undefined)
     setIsRunning(false)
-    setExecutionStatus('stopped')
   }
 
   const handleClear = () => {
@@ -149,6 +160,22 @@ const RunPanel: React.FC = () => {
           </div>
         )}
 
+        {currentTraceId && (
+          <div className="run-trace-meta">
+            <span>Trace</span><code title={currentTraceId}>{currentTraceId.slice(0, 12)}…</code>
+            <span>Execution</span><code title={currentExecutionId || ''}>{currentExecutionId?.slice(0, 12)}…</code>
+          </div>
+        )}
+
+        {(executionUsage.totalTokens > 0 || executionStatus === 'success') && (
+          <div className="run-metrics-grid">
+            <div><strong>{executionUsage.inputTokens}</strong><span>输入 Token</span></div>
+            <div><strong>{executionUsage.outputTokens}</strong><span>输出 Token</span></div>
+            <div><strong>{executionUsage.totalTokens}</strong><span>总 Token</span></div>
+            <div><strong>${executionUsage.estimatedCost.toFixed(6)}</strong><span>预估成本</span></div>
+          </div>
+        )}
+
         {/* Node results */}
         {hasResults ? (
           <div className="run-results">
@@ -176,6 +203,7 @@ const RunPanel: React.FC = () => {
                   {exec.error && (
                     <div className="run-result-error">{exec.error}</div>
                   )}
+                  {exec.duration != null && <div className="run-result-duration">Span {exec.spanId?.slice(0, 8)} · {exec.duration}ms · {exec.usage?.totalTokens || 0} tokens</div>}
                 </div>
               )
             })}
@@ -189,6 +217,28 @@ const RunPanel: React.FC = () => {
               />
             </div>
           )
+        )}
+
+        {executionLogs.length > 0 && (
+          <div className="run-results">
+            <label className="run-section-label">实时日志</label>
+            <div className="run-log-list">
+              {executionLogs.slice(-30).map((log, index) => <div key={`${log.timestamp}-${index}`} className={`run-log run-log--${log.level}`}><time>{new Date(log.timestamp).toLocaleTimeString()}</time><span>{log.message}</span></div>)}
+            </div>
+          </div>
+        )}
+
+        {executionHistory.length > 0 && (
+          <div className="run-results">
+            <label className="run-section-label">最近执行</label>
+            {executionHistory.slice(0, 8).map((item) => (
+              <div className="run-history-item" key={item.id}>
+                <span className={`run-history-status run-history-status--${item.status}`}>{item.status}</span>
+                <span>{item.duration ?? '-'}ms</span><span>{item.totalTokens} tokens</span>
+                <time>{new Date(item.startedAt).toLocaleTimeString()}</time>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

@@ -6,9 +6,13 @@ import { AiService } from '../../../ai/ai.service';
 export class LLMNodeExecutor implements INodeExecutor {
   constructor(private readonly aiService: AiService) {}
 
-  async execute(node: any, context: Record<string, any>): Promise<Record<string, any>> {
+  async execute(
+    node: any,
+    context: Record<string, any>,
+    runtime?: { signal?: AbortSignal },
+  ): Promise<Record<string, any>> {
     const nodeData = node.data as any;
-    const { model, systemPrompt, userPrompt, temperature, maxTokens } = nodeData;
+    const { model, provider, systemPrompt, userPrompt, temperature, maxTokens } = nodeData;
 
     // 替换上下文变量
     const resolvedUserPrompt = this.resolveVariables(userPrompt, context);
@@ -20,9 +24,11 @@ export class LLMNodeExecutor implements INodeExecutor {
       model,
       temperature,
       maxTokens,
+      runtime?.signal,
+      provider,
     );
 
-    return { result: response };
+    return { result: response.content, model: response.model, __usage: response.usage };
   }
 
   private resolveVariables(template: string, context: Record<string, any>): string {

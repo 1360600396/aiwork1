@@ -34,6 +34,15 @@ export const envSchema = z.object({
   CODE_RAG_MAX_CONTEXT_CHARS: z.string().default('9000'),
   CHAT_HISTORY_LIMIT: z.string().default('4'),
 
+  // Cache / resilience (Redis is optional; memory LRU is the fallback)
+  REDIS_URL: z.string().optional(),
+  CACHE_MAX_ENTRIES: z.string().default('300'),
+  CACHE_TTL_SECONDS: z.string().default('60'),
+  RATE_LIMIT_MAX: z.string().default('30'),
+  RATE_LIMIT_WINDOW_SECONDS: z.string().default('60'),
+  CIRCUIT_BREAKER_THRESHOLD: z.string().default('3'),
+  CIRCUIT_BREAKER_COOLDOWN_MS: z.string().default('30000'),
+
   // 通义千问API配置
   QWEN_API_KEY: z.string().optional(),
   QWEN_BASE_URL: z.string().default('https://dashscope.aliyuncs.com/compatible-mode/v1'),

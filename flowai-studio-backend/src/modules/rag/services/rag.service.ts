@@ -318,12 +318,9 @@ export class RAGService {
   }
 
   // 检索
-  async retrieve(query: string, knowledgeBaseId: string, topK?: number) {
-    // 生成查询向量
+  async retrieve(query: string, knowledgeBaseId: string, topK?: number, strategy: 'hybrid' | 'vector' | 'keyword' = 'hybrid') {
     const startedAt = Date.now();
-    const queryVector = await this.generateEmbedding(query);
     const limit = topK || Number(this.configService.get<string>('RAG_TOP_K') || 3);
-    const embeddingMs = Date.now() - startedAt;
 
     // 获取该知识库下所有的文档块
     const allChunks = await this.prisma.documentChunk.findMany({
@@ -340,7 +337,15 @@ export class RAGService {
         },
       },
     });
-    const dbMs = Date.now() - startedAt - embeddingMs;
+    const dbMs = Date.now() - startedAt;
+
+    if (strategy === 'keyword') {
+      return this.keywordRetrieve(query, allChunks, limit);
+    }
+
+    const embeddingStartedAt = Date.now();
+    const queryVector = await this.generateEmbedding(query);
+    const embeddingMs = Date.now() - embeddingStartedAt;
 
     if (queryVector.length === 0) {
       const fallbackChunks = this.keywordRetrieve(query, allChunks, limit);
@@ -372,18 +377,33 @@ export class RAGService {
       .slice(0, limit);
 
     if (vectorResults.length > 0) {
-      const expandedResults = await this.expandAdjacentCodeChunks(vectorResults);
+      const selectedResults = strategy === 'hybrid'
+        ? this.mergeHybridResults(vectorResults, this.keywordRetrieve(query, allChunks, limit * 2), limit)
+        : vectorResults;
+      const expandedResults = await this.expandAdjacentCodeChunks(selectedResults);
       this.logger.log(
         `RAG retrieve in ${Date.now() - startedAt}ms: embedding=${embeddingMs}ms, db=${dbMs}ms, chunks=${allChunks.length}, returned=${expandedResults.length}`,
       );
       return expandedResults;
     }
 
+    if (strategy === 'vector') return [];
     const fallbackChunks = this.keywordRetrieve(query, allChunks, limit);
     this.logger.warn(
       `RAG vector retrieval returned no positive scores; keyword fallback returned ${fallbackChunks.length}/${allChunks.length}`,
     );
     return fallbackChunks;
+  }
+
+  private mergeHybridResults(vectorResults: any[], keywordResults: any[], limit: number) {
+    const combined = new Map<string, any>();
+    vectorResults.forEach((item, index) => combined.set(item.id, { ...item, hybridScore: item.similarity * 0.7 + 0.3 / (index + 1) }));
+    keywordResults.forEach((item, index) => {
+      const previous = combined.get(item.id);
+      const keywordScore = 0.3 / (index + 1);
+      combined.set(item.id, previous ? { ...previous, hybridScore: previous.hybridScore + keywordScore } : { ...item, hybridScore: keywordScore });
+    });
+    return Array.from(combined.values()).sort((a, b) => b.hybridScore - a.hybridScore).slice(0, limit);
   }
 
   private keywordRetrieve(query: string, chunks: any[], limit: number) {

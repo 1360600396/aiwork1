@@ -17,6 +17,12 @@ interface LlmConfig {
   model: string;
 }
 
+export interface LlmCallResult {
+  content: string;
+  model: string;
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCost: number };
+}
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
@@ -41,7 +47,7 @@ export class AiService {
     const result = await this.workflowExecutor.executeWorkflow(workflowId, {
       inputs: runDto.inputs as Record<string, any>,
       sessionId: runDto.sessionId,
-    });
+    }, undefined, userId);
 
     // Extract output node result if present
     const outputResult = this.extractOutputFromContext(result);
@@ -86,7 +92,7 @@ export class AiService {
       await this.workflowExecutor.executeWorkflow(workflowId, {
         inputs: streamRunDto.inputs as Record<string, any>,
         sessionId: streamRunDto.sessionId,
-      }, sseSubject);
+      }, sseSubject, userId);
 
       sseSubject.complete();
     } catch (error) {
@@ -148,18 +154,25 @@ export class AiService {
     return context;
   }
 
-  private getLlmConfig(model?: string): LlmConfig {
-    const provider = this.configService.get<LlmProvider>('LLM_PROVIDER') || 'ark';
+  private getLlmConfig(model?: string, providerOverride?: LlmProvider): LlmConfig {
+    const provider = providerOverride || this.configService.get<LlmProvider>('LLM_PROVIDER') || 'ark';
     const genericApiKey = this.getTrimmedConfig('LLM_API_KEY');
     const genericBaseUrl = this.getTrimmedConfig('LLM_BASE_URL');
     const genericModel = this.getTrimmedConfig('LLM_MODEL');
+    const requestedModel = model?.trim();
+    const compatibleModel =
+      provider === 'qwen' && requestedModel?.startsWith('doubao-')
+        ? undefined
+        : provider === 'ark' && requestedModel?.startsWith('qwen-')
+          ? undefined
+          : requestedModel;
 
     if (provider === 'qwen') {
       return {
         provider,
         apiKey: genericApiKey || this.getTrimmedConfig('QWEN_API_KEY'),
         baseUrl: genericBaseUrl || this.getTrimmedConfig('QWEN_BASE_URL') || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-        model: model?.trim() || genericModel || this.getTrimmedConfig('QWEN_MODEL') || 'qwen-turbo',
+        model: compatibleModel || genericModel || this.getTrimmedConfig('QWEN_MODEL') || 'qwen-turbo',
       };
     }
 
@@ -167,7 +180,7 @@ export class AiService {
       provider: 'ark',
       apiKey: genericApiKey || this.getTrimmedConfig('ARK_API_KEY'),
       baseUrl: genericBaseUrl || this.getTrimmedConfig('ARK_BASE_URL') || 'https://ark.cn-beijing.volces.com/api/v3',
-      model: model?.trim() || genericModel || this.getTrimmedConfig('ARK_MODEL') || 'doubao-seed-1-6-250615',
+      model: compatibleModel || genericModel || this.getTrimmedConfig('ARK_MODEL') || 'doubao-seed-1-6-250615',
     };
   }
 
@@ -404,8 +417,10 @@ export class AiService {
     model?: string,
     temperature = 0.7,
     maxTokens = 2048,
-  ): Promise<string> {
-    const llmConfig = this.getLlmConfig(model);
+    signal?: AbortSignal,
+    provider?: LlmProvider,
+  ): Promise<LlmCallResult> {
+    const llmConfig = this.getLlmConfig(model, provider);
     this.assertLlmConfigured(llmConfig);
 
     const messages = [];
@@ -429,9 +444,19 @@ export class AiService {
             Authorization: `Bearer ${llmConfig.apiKey}`,
             'Content-Type': 'application/json',
           },
+          signal,
         },
       );
-      return response.data.choices[0].message.content;
+      const rawUsage = response.data.usage || {};
+      const inputTokens = Number(rawUsage.prompt_tokens || 0);
+      const outputTokens = Number(rawUsage.completion_tokens || 0);
+      const totalTokens = Number(rawUsage.total_tokens || inputTokens + outputTokens);
+      const estimatedCost = Number(((inputTokens * 0.0005 + outputTokens * 0.002) / 1000).toFixed(8));
+      return {
+        content: response.data.choices[0].message.content,
+        model: llmConfig.model,
+        usage: { inputTokens, outputTokens, totalTokens, estimatedCost },
+      };
     } catch (error) {
       this.logLlmConfig(llmConfig);
       const errorMessage = await this.getLlmErrorMessage(error);

@@ -1,5 +1,20 @@
 import axios from 'axios'
 
+type LruEntry = { data: unknown; expiresAt: number }
+const responseCache = new Map<string, LruEntry>()
+const MAX_CACHE_ENTRIES = 100
+const CACHE_TTL_MS = 15_000
+
+const touchCache = (key: string, entry: LruEntry) => {
+  responseCache.delete(key)
+  responseCache.set(key, entry)
+  while (responseCache.size > MAX_CACHE_ENTRIES) {
+    const oldest = responseCache.keys().next().value
+    if (oldest) responseCache.delete(oldest)
+    else break
+  }
+}
+
 // 创建axios实例
 const request = axios.create({
   baseURL: '/api', // 基础URL，与Vite配置对应
@@ -18,12 +33,16 @@ request.interceptors.request.use(
       config.headers.Authorization = `Bearer ${token}`
     }
     
-    // 添加请求时间戳，避免缓存
     if (config.method === 'get') {
-      config.params = {
-        ...config.params,
-        _t: Date.now()
+      const cacheKey = `${config.url}:${JSON.stringify(config.params || {})}:${token || 'anonymous'}`
+      const cached = responseCache.get(cacheKey)
+      if (cached && cached.expiresAt > Date.now()) {
+        touchCache(cacheKey, cached)
+        config.adapter = async () => ({ data: cached.data, status: 200, statusText: 'OK (LRU)', headers: {}, config })
       }
+      ;(config as any).__cacheKey = cacheKey
+    } else {
+      responseCache.clear()
     }
     
     return config
@@ -36,6 +55,10 @@ request.interceptors.request.use(
 // 响应拦截器
 request.interceptors.response.use(
   (response) => {
+    const cacheKey = (response.config as any).__cacheKey
+    if (cacheKey && response.status === 200 && response.statusText !== 'OK (LRU)') {
+      touchCache(cacheKey, { data: response.data, expiresAt: Date.now() + CACHE_TTL_MS })
+    }
     // 只返回data部分
     return response.data
   },

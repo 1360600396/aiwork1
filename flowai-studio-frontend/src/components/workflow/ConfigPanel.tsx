@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useStore } from '../../store'
-import { AutoComplete, Form, Input, Select, Slider, Typography, Empty } from 'antd'
+import { AutoComplete, Form, Input, InputNumber, Select, Slider, Typography, Empty } from 'antd'
 import './ConfigPanel.css'
 
 const { Text } = Typography
@@ -67,7 +67,10 @@ const ConfigPanel: React.FC = () => {
         return (
           <>
             {commonFields}
-            <Form.Item name="model" label="模型" initialValue="doubao-seed-1-6-250615">
+            <Form.Item name="provider" label="模型服务" initialValue="qwen">
+              <Select options={[{ value: 'qwen', label: '通义千问' }, { value: 'ark', label: '火山方舟' }]} />
+            </Form.Item>
+            <Form.Item name="model" label="模型" initialValue="qwen-turbo">
               <AutoComplete
                 options={[
                   { value: 'doubao-seed-1-6-250615', label: 'Doubao Seed 1.6' },
@@ -87,6 +90,22 @@ const ConfigPanel: React.FC = () => {
             <Form.Item name="temperature" label="温度" initialValue={0.7}>
               <Slider min={0} max={1} step={0.1} />
             </Form.Item>
+            <Form.Item name="maxTokens" label="最大 Token" initialValue={2048}>
+              <InputNumber min={128} max={32768} step={128} style={{ width: '100%' }} />
+            </Form.Item>
+          </>
+        )
+      case 'agent':
+        return (
+          <>
+            {commonFields}
+            <Form.Item name="role" label="智能体角色" rules={[{ required: true }]}><Input placeholder="例如：研究分析师" /></Form.Item>
+            <Form.Item name="goal" label="任务目标" rules={[{ required: true }]}><Input.TextArea rows={3} placeholder="描述该智能体负责达成的目标" /></Form.Item>
+            <Form.Item name="provider" label="模型服务" initialValue="qwen"><Select options={[{ value: 'qwen', label: '通义千问' }, { value: 'ark', label: '火山方舟' }]} /></Form.Item>
+            <Form.Item name="model" label="模型"><AutoComplete options={[{ value: 'qwen-turbo' }, { value: 'qwen-plus' }, { value: 'doubao-seed-1-6-250615' }]} /></Form.Item>
+            <Form.Item name="instructions" label="执行约束"><Input.TextArea rows={5} placeholder="角色边界、输出格式、协作规则等" /></Form.Item>
+            <Form.Item name="toolIds" label="可用工具"><Select mode="multiple" allowClear options={(Array.isArray(skills) ? skills : []).map(s => ({ value: s.id, label: s.name }))} /></Form.Item>
+            <Form.Item name="maxIterations" label="最大迭代次数" initialValue={3}><InputNumber min={1} max={10} style={{ width: '100%' }} /></Form.Item>
           </>
         )
       case 'rag':
@@ -103,8 +122,17 @@ const ConfigPanel: React.FC = () => {
             <Form.Item name="query" label="检索查询" rules={[{ required: true }]}>
               <Input.TextArea placeholder="输入检索内容，可使用 {{变量}}" />
             </Form.Item>
+            <Form.Item name="strategy" label="检索策略" initialValue="hybrid">
+              <Select options={[{ value: 'hybrid', label: '混合检索' }, { value: 'vector', label: '向量检索' }, { value: 'keyword', label: '关键词检索' }]} />
+            </Form.Item>
             <Form.Item name="topK" label="Top K" initialValue={5}>
               <Slider min={1} max={10} step={1} />
+            </Form.Item>
+            <Form.Item name="similarityThreshold" label="相似度阈值" initialValue={0.7}>
+              <Slider min={0} max={1} step={0.05} />
+            </Form.Item>
+            <Form.Item name="cacheTtl" label="缓存时间（秒）" initialValue={60}>
+              <InputNumber min={0} max={3600} style={{ width: '100%' }} />
             </Form.Item>
           </>
         )

@@ -132,3 +132,13 @@
   border: 1px solid var(--c-border);
   overflow: hidden;
 }
+
+.canvas-toolbar {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  background: color-mix(in srgb, var(--c-bg-card) 92%, transparent);
+  border: 1px solid var(--c-border);
+  border-radius: 9px;
+  box-shadow: var(--c-shadow-sm);
+}
