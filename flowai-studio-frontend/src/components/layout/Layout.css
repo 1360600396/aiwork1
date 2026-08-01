@@ -367,6 +367,21 @@
   background: transparent;
 }
 
+.content--editor {
+  padding: 0;
+  overflow: hidden;
+}
+
+.content-container--editor {
+  height: 100%;
+  min-height: 0;
+}
+
+.content-container--editor .editor-root {
+  height: 100%;
+  margin: 0;
+}
+
 /* Antd overrides inside content */
 .content-container .ant-card {
   border-radius: var(--c-radius-xl) !important;

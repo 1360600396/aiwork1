@@ -44,7 +44,13 @@ export class AiController {
     @Body() chatDto: ChatDto,
     @Res() res: Response,
   ) {
-    await this.aiService.chat(userId, chatDto, res);
+    const abortController = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+    await this.aiService.chat(userId, chatDto, res, abortController.signal);
   }
 
   @Get('chat-histories/:sessionId')

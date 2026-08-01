@@ -1,11 +1,17 @@
-import { useState, useRef, useEffect } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { Typography, Input, Button, Select, Divider, message, Empty } from 'antd'
 import {
   SendOutlined,
   RobotOutlined,
   UserOutlined,
   PlayCircleOutlined,
-  FileSearchOutlined,
   MessageOutlined,
   NodeIndexOutlined,
   CheckCircleOutlined,
@@ -13,11 +19,17 @@ import {
   LoadingOutlined,
   MinusCircleOutlined,
   ClearOutlined,
+  HistoryOutlined,
+  PlusOutlined,
+  StopOutlined,
 } from '@ant-design/icons'
 import ReactMarkdown from 'react-markdown'
 import { useStore } from '../store'
 import request from '../utils/axios'
 import { createParser } from 'eventsource-parser'
+import VariableHeightVirtualList, {
+  VariableHeightVirtualListHandle,
+} from '../components/common/VariableHeightVirtualList'
 import './Debug.css'
 
 const { Text, Paragraph } = Typography
@@ -28,12 +40,10 @@ interface ChatMessage {
   role: 'user' | 'assistant' | 'system'
   content: string
   createdAt: string
-  references?: {
-    documentId: string
-    documentName: string
-    content: string
-    similarity: number
-  }[]
+  metadata?: {
+    knowledgeBaseId?: string | null
+    interrupted?: boolean
+  }
 }
 
 interface NodeExecState {
@@ -43,11 +53,48 @@ interface NodeExecState {
   error?: string
 }
 
+interface ChatSession {
+  sessionId: string
+  title: string
+  preview: string
+  messageCount: number
+  lastMessageAt: string
+  knowledgeBaseId?: string
+}
+
+const CHAT_SESSION_STORAGE_KEY = 'flowai-active-chat-session'
+const STREAM_RENDER_INTERVAL_MS = 60
+
+const createSessionId = () => crypto.randomUUID()
+
+const MemoizedMarkdown = memo(({ content }: { content: string }) => (
+  <ReactMarkdown>{content}</ReactMarkdown>
+))
+
+function unwrapApiData<T>(response: unknown): T {
+  if (
+    response &&
+    typeof response === 'object' &&
+    'data' in response
+  ) {
+    return (response as { data: T }).data
+  }
+  return response as T
+}
+
+const getInitialSessionId = () => {
+  const urlSessionId = new URLSearchParams(window.location.search).get('sessionId')
+  return urlSessionId || localStorage.getItem(CHAT_SESSION_STORAGE_KEY) || createSessionId()
+}
+
 const Debug: React.FC = () => {
   const { isLoading, setIsLoading, apps, fetchApps, knowledgeBases, fetchKnowledgeBases } = useStore()
   const [input, setInput] = useState('')
   const isComposingRef = useRef(false) // 标记是否在输入法组合状态
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [sessionId, setSessionId] = useState(getInitialSessionId)
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>([])
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<'chat' | 'workflow'>('chat')
   const [selectedAppId, setSelectedAppId] = useState<string>('')
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string>('')
@@ -60,7 +107,56 @@ const Debug: React.FC = () => {
   const [wfStatus, setWfStatus] = useState<'idle' | 'running' | 'success' | 'failed'>('idle')
   const [isStreaming, setIsStreaming] = useState(false)
   const [streamingContent, setStreamingContent] = useState('')
-  const chatEndRef = useRef<HTMLDivElement>(null)
+  const [continuationContent, setContinuationContent] = useState('')
+  const [canContinue, setCanContinue] = useState(false)
+  const [shouldAutoScroll, setShouldAutoScroll] = useState(true)
+  const messagesListRef = useRef<VariableHeightVirtualListHandle>(null)
+  const normalMessagesListRef = useRef<HTMLDivElement>(null)
+  const historyRequestIdRef = useRef(0)
+  const streamRenderFrameRef = useRef<number | null>(null)
+  const pendingStreamingContentRef = useRef('')
+  const lastStreamRenderAtRef = useRef(0)
+  const chatAbortControllerRef = useRef<AbortController | null>(null)
+  const activeChatRequestRef = useRef(false)
+  const stopRequestedRef = useRef(false)
+  const isMountedRef = useRef(true)
+
+  const cancelStreamingRender = () => {
+    if (streamRenderFrameRef.current !== null) {
+      cancelAnimationFrame(streamRenderFrameRef.current)
+      streamRenderFrameRef.current = null
+    }
+  }
+
+  const flushStreamingRender = (timestamp: number) => {
+    const elapsed = timestamp - lastStreamRenderAtRef.current
+    if (elapsed < STREAM_RENDER_INTERVAL_MS) {
+      streamRenderFrameRef.current = requestAnimationFrame(flushStreamingRender)
+      return
+    }
+
+    streamRenderFrameRef.current = null
+    lastStreamRenderAtRef.current = timestamp
+    if (isMountedRef.current) {
+      setStreamingContent(pendingStreamingContentRef.current)
+    }
+  }
+
+  const scheduleStreamingRender = (content: string) => {
+    pendingStreamingContentRef.current = content
+    if (streamRenderFrameRef.current === null) {
+      streamRenderFrameRef.current = requestAnimationFrame(flushStreamingRender)
+    }
+  }
+
+  const resetStreamingRender = () => {
+    cancelStreamingRender()
+    pendingStreamingContentRef.current = ''
+    lastStreamRenderAtRef.current = 0
+    if (isMountedRef.current) {
+      setStreamingContent('')
+    }
+  }
 
   useEffect(() => {
     fetchApps()
@@ -68,10 +164,115 @@ const Debug: React.FC = () => {
   }, [fetchApps, fetchKnowledgeBases])
 
   useEffect(() => {
-    if (chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: 'smooth' })
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      chatAbortControllerRef.current?.abort()
+      chatAbortControllerRef.current = null
+      activeChatRequestRef.current = false
+      stopRequestedRef.current = false
+      cancelStreamingRender()
     }
-  }, [messages, streamingContent])
+  }, [])
+
+  const persistActiveSession = (nextSessionId: string) => {
+    localStorage.setItem(CHAT_SESSION_STORAGE_KEY, nextSessionId)
+    const url = new URL(window.location.href)
+    url.searchParams.set('sessionId', nextSessionId)
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+  }
+
+  const loadChatSessions = async () => {
+    try {
+      const response = await request.get('/ai/chat-histories', {
+        params: { refreshedAt: Date.now() },
+      })
+      const data = unwrapApiData<ChatSession[]>(response)
+      const restoredSessions = Array.isArray(data) ? data : []
+      setChatSessions(restoredSessions)
+      return restoredSessions
+    } catch {
+      message.error('获取历史对话失败')
+      return []
+    }
+  }
+
+  const loadChatHistory = async (targetSessionId: string) => {
+    const requestId = ++historyRequestIdRef.current
+    setIsHistoryLoading(true)
+    try {
+      const response = await request.get(`/ai/chat-histories/${targetSessionId}`, {
+        params: { refreshedAt: Date.now() },
+      })
+      const data = unwrapApiData<ChatMessage[]>(response)
+      const restoredMessages = Array.isArray(data) ? data : []
+      if (requestId === historyRequestIdRef.current) {
+        setMessages(restoredMessages)
+        const latestMessage = restoredMessages[restoredMessages.length - 1]
+        setSelectedKbId(latestMessage?.metadata?.knowledgeBaseId || '')
+      }
+      return restoredMessages
+    } catch {
+      if (requestId === historyRequestIdRef.current) {
+        message.error('恢复对话失败')
+        setMessages([])
+      }
+      return []
+    } finally {
+      if (requestId === historyRequestIdRef.current) {
+        setIsHistoryLoading(false)
+      }
+    }
+  }
+
+  useEffect(() => {
+    const restoreConversation = async () => {
+      const [restoredMessages, restoredSessions] = await Promise.all([
+        loadChatHistory(sessionId),
+        loadChatSessions(),
+      ])
+
+      // localStorage 或 URL 可能残留一个从未发送过消息的空 session。
+      // 此时自动回到最近一次真实会话，避免刷新后看起来像历史记录丢失。
+      const sessionExists = restoredSessions.some(item => item.sessionId === sessionId)
+      if (restoredMessages.length === 0 && !sessionExists && restoredSessions.length > 0) {
+        const latestSessionId = restoredSessions[0].sessionId
+        setSessionId(latestSessionId)
+        persistActiveSession(latestSessionId)
+        await loadChatHistory(latestSessionId)
+        return
+      }
+
+      persistActiveSession(sessionId)
+    }
+
+    void restoreConversation()
+  }, [])
+
+  const handleSelectSession = async (nextSessionId: string) => {
+    if (isStreaming || nextSessionId === sessionId) return
+    setShouldAutoScroll(true)
+    setCanContinue(false)
+    setContinuationContent('')
+    setSessionId(nextSessionId)
+    persistActiveSession(nextSessionId)
+    resetStreamingRender()
+    await loadChatHistory(nextSessionId)
+  }
+
+  const handleNewConversation = () => {
+    if (isStreaming) return
+    const nextSessionId = createSessionId()
+    setShouldAutoScroll(true)
+    setCanContinue(false)
+    setContinuationContent('')
+    setSessionId(nextSessionId)
+    // 首次发送前不覆盖上一次有效会话，避免空会话刷新后造成历史丢失错觉。
+    setMessages([])
+    resetStreamingRender()
+    setInput('')
+    setSelectedKbId('')
+  }
 
   const handleAppChange = async (appId: string) => {
     setSelectedAppId(appId)
@@ -125,15 +326,28 @@ const Debug: React.FC = () => {
     }
   }
 
-  const handleSendMessage = async () => {
-    const trimmed = input.trim()
-    if (!trimmed || isStreaming) return
+  const handleSendMessage = async (
+    messageOverride?: string,
+    continueFrom?: string,
+  ) => {
+    const trimmed = (messageOverride ?? input).trim()
+    if (!trimmed || isStreaming || activeChatRequestRef.current) return
 
     // 立即清空输入框并设置流式状态
+    setShouldAutoScroll(true)
+    setCanContinue(false)
+    setContinuationContent('')
     const currentInput = trimmed
-    setInput('')
+    const abortController = new AbortController()
+    chatAbortControllerRef.current = abortController
+    activeChatRequestRef.current = true
+    stopRequestedRef.current = false
+    persistActiveSession(sessionId)
+    if (messageOverride === undefined) {
+      setInput('')
+    }
     setIsStreaming(true)
-    setStreamingContent('')
+    resetStreamingRender()
 
     const userMessage: ChatMessage = {
       id: Date.now().toString(),
@@ -145,6 +359,7 @@ const Debug: React.FC = () => {
     setMessages(prev => [...prev, userMessage])
 
     const assistantMessageId = Date.now().toString() + '-assistant'
+    let accumulatedContent = ''
 
     try {
       const response = await fetch('/api/ai/chat', {
@@ -154,10 +369,12 @@ const Debug: React.FC = () => {
           Authorization: `Bearer ${localStorage.getItem('token')}`,
         },
         body: JSON.stringify({
+          sessionId,
           message: currentInput,
-          history: messages.slice(-6).map(msg => ({ role: msg.role, content: msg.content })),
           ...(selectedKbId ? { knowledgeBaseId: selectedKbId } : {}),
+          ...(continueFrom ? { continuationContent: continueFrom } : {}),
         }),
+        signal: abortController.signal,
       })
 
       if (!response.ok) throw new Error('API request failed')
@@ -165,18 +382,21 @@ const Debug: React.FC = () => {
       const reader = response.body?.getReader()
       if (!reader) throw new Error('No response body')
 
-      let accumulatedContent = ''
-      let references: any[] = []
+      let receivedDone = false
+      let receivedError = false
 
       const parser = createParser((event) => {
         if (event.type === 'event') {
           try {
             const data = JSON.parse(event.data)
             if (data.type === 'text') {
+              if (receivedDone || receivedError) return
               accumulatedContent += data.content
-              setStreamingContent(accumulatedContent)
+              scheduleStreamingRender(accumulatedContent)
             } else if (data.type === 'done') {
-              references = data.references || []
+              if (receivedDone) return
+              receivedDone = true
+              resetStreamingRender()
               setMessages(prev => [
                 ...prev,
                 {
@@ -184,15 +404,15 @@ const Debug: React.FC = () => {
                   role: 'assistant',
                   content: accumulatedContent,
                   createdAt: new Date().toISOString(),
-                  references,
                 },
               ])
               setIsStreaming(false)
-              setStreamingContent('')
+              void loadChatSessions()
             } else if (data.type === 'error') {
+              receivedError = true
+              resetStreamingRender()
               message.error(data.message || '对话出错')
               setIsStreaming(false)
-              setStreamingContent('')
             }
           } catch (e) {
             console.error('SSE parse error', e)
@@ -204,11 +424,14 @@ const Debug: React.FC = () => {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        parser.feed(decoder.decode(value))
+        parser.feed(decoder.decode(value, { stream: true }))
       }
+      const decoderTail = decoder.decode()
+      if (decoderTail) parser.feed(decoderTail)
 
       // 流结束但没收到 done 事件：将已有内容保存为消息
-      if (isStreaming && accumulatedContent) {
+      if (!receivedDone && !receivedError && accumulatedContent) {
+        resetStreamingRender()
         setMessages(prev => [
           ...prev,
           {
@@ -218,14 +441,58 @@ const Debug: React.FC = () => {
             createdAt: new Date().toISOString(),
           },
         ])
+        await loadChatSessions()
       }
       setIsStreaming(false)
-      setStreamingContent('')
-    } catch {
-      message.error('发送消息失败')
-      setIsStreaming(false)
-      setStreamingContent('')
+      resetStreamingRender()
+    } catch (error) {
+      const wasAborted =
+        error instanceof DOMException && error.name === 'AbortError'
+      if (wasAborted && stopRequestedRef.current) {
+        if (isMountedRef.current) {
+          if (accumulatedContent) {
+            setMessages(prev => [
+              ...prev,
+              {
+                id: assistantMessageId,
+                role: 'assistant',
+                content: accumulatedContent,
+                createdAt: new Date().toISOString(),
+                metadata: {
+                  knowledgeBaseId: selectedKbId || null,
+                  interrupted: true,
+                },
+              },
+            ])
+          }
+          setContinuationContent(accumulatedContent)
+          setCanContinue(true)
+          message.info('已停止生成，可点击继续')
+        }
+      } else if (!wasAborted) {
+        message.error('发送消息失败')
+      }
+      if (isMountedRef.current) {
+        setIsStreaming(false)
+        resetStreamingRender()
+      }
+    } finally {
+      if (chatAbortControllerRef.current === abortController) {
+        chatAbortControllerRef.current = null
+      }
+      activeChatRequestRef.current = false
+      stopRequestedRef.current = false
     }
+  }
+
+  const handleStopMessage = () => {
+    if (!isStreaming) return
+    stopRequestedRef.current = true
+    chatAbortControllerRef.current?.abort()
+  }
+
+  const handleContinueMessage = () => {
+    void handleSendMessage('继续', continuationContent)
   }
 
   const handleRunWorkflow = async () => {
@@ -343,6 +610,94 @@ const Debug: React.FC = () => {
   }
 
   const nodeExecList = Object.values(nodeStates)
+  const virtualMessageCount = messages.length + (isStreaming ? 1 : 0)
+  const shouldUseVirtualList = messages.length > 100
+
+  const getVirtualMessageKey = useCallback((index: number) => {
+    if (isStreaming && index === messages.length) {
+      return `${sessionId}-streaming-assistant`
+    }
+    return messages[index].id
+  }, [isStreaming, messages, sessionId])
+
+  const renderVirtualMessage = useCallback((index: number) => {
+    if (isStreaming && index === messages.length) {
+      return (
+        <div className="chat-msg chat-msg--assistant">
+          <div className="chat-avatar chat-avatar--assistant chat-avatar--streaming">
+            <RobotOutlined />
+          </div>
+          <div className="chat-body">
+            <div className="chat-meta">
+              <span className="chat-name">AI 助手</span>
+              <span className="chat-streaming-label">生成中…</span>
+            </div>
+            <div className="chat-bubble chat-bubble--assistant">
+              <div className="chat-markdown">
+                <MemoizedMarkdown content={streamingContent || '…'} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    const msg = messages[index]
+    return (
+      <div className={`chat-msg chat-msg--${msg.role}`}>
+        <div className={`chat-avatar chat-avatar--${msg.role}`}>
+          {msg.role === 'user' ? <UserOutlined /> : <RobotOutlined />}
+        </div>
+        <div className="chat-body">
+          <div className="chat-meta">
+            <span className="chat-name">{msg.role === 'user' ? '我' : 'AI 助手'}</span>
+            <span className="chat-time">
+              {new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>
+          </div>
+          <div className={`chat-bubble chat-bubble--${msg.role}`}>
+            {msg.role === 'assistant' ? (
+              <div className="chat-markdown">
+                <MemoizedMarkdown content={msg.content} />
+              </div>
+            ) : (
+              <Paragraph style={{ margin: 0 }}>{msg.content}</Paragraph>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }, [isStreaming, messages, streamingContent])
+
+  const handleMessageListAtBottomChange = useCallback((atBottom: boolean) => {
+    setShouldAutoScroll(atBottom)
+  }, [])
+
+  const handleNormalMessageListScroll = useCallback(() => {
+    const container = normalMessagesListRef.current
+    if (!container) return
+
+    const distance =
+      container.scrollHeight - container.scrollTop - container.clientHeight
+    setShouldAutoScroll(distance <= 80)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (shouldUseVirtualList || !shouldAutoScroll) return
+
+    const container = normalMessagesListRef.current
+    if (container) {
+      container.scrollTop = container.scrollHeight
+    }
+  }, [
+    messages.length,
+    shouldAutoScroll,
+    shouldUseVirtualList,
+    streamingContent,
+  ])
 
   return (
     <div className="debug-page">
@@ -384,10 +739,60 @@ const Debug: React.FC = () => {
 
       {/* ===== 对话面板 ===== */}
       {activeTab === 'chat' && (
-        <div className="debug-chat-card">
+        <div className="debug-chat-workspace">
+          <aside className="debug-chat-history">
+            <div className="debug-chat-history-header">
+              <span>
+                <HistoryOutlined />
+                历史对话
+              </span>
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={handleNewConversation}
+                disabled={isStreaming}
+                title="新建对话"
+              />
+            </div>
+            <div className="debug-chat-history-list">
+              {chatSessions.length === 0 ? (
+                <div className="debug-chat-history-empty">暂无历史对话</div>
+              ) : (
+                chatSessions.map((item) => (
+                  <button
+                    key={item.sessionId}
+                    type="button"
+                    className={`debug-chat-history-item ${
+                      item.sessionId === sessionId ? 'debug-chat-history-item--active' : ''
+                    }`}
+                    onClick={() => handleSelectSession(item.sessionId)}
+                    disabled={isStreaming}
+                  >
+                    <span className="debug-chat-history-title">{item.title}</span>
+                    <span className="debug-chat-history-preview">{item.preview}</span>
+                    <span className="debug-chat-history-meta">
+                      {item.messageCount} 条 · {new Date(item.lastMessageAt).toLocaleDateString('zh-CN')}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </aside>
+
+          <div className="debug-chat-card">
           {/* 消息列表 */}
-          <div className="debug-messages">
-            {messages.length === 0 && !streamingContent ? (
+          {isHistoryLoading ? (
+            <div className="debug-messages debug-messages--empty">
+              <div className="debug-empty">
+                <LoadingOutlined spin className="debug-empty-icon" />
+                <Text style={{ color: 'var(--c-text-secondary)', fontSize: 13 }}>
+                  正在恢复对话…
+                </Text>
+              </div>
+            </div>
+          ) : virtualMessageCount === 0 ? (
+            <div className="debug-messages debug-messages--empty">
               <div className="debug-empty">
                 <RobotOutlined className="debug-empty-icon" />
                 <Text strong style={{ color: 'var(--c-text-primary)' }}>发送消息开始调试</Text>
@@ -395,80 +800,42 @@ const Debug: React.FC = () => {
                   验证 AI 回复和知识库检索效果
                 </Text>
               </div>
-            ) : (
-              <>
-                {messages.map((msg) => (
-                  <div key={msg.id} className={`chat-msg chat-msg--${msg.role}`}>
-                    <div className={`chat-avatar chat-avatar--${msg.role}`}>
-                      {msg.role === 'user' ? <UserOutlined /> : <RobotOutlined />}
+            </div>
+          ) : shouldUseVirtualList ? (
+            <VariableHeightVirtualList
+              ref={messagesListRef}
+              className="debug-messages"
+              itemCount={virtualMessageCount}
+              itemKey={getVirtualMessageKey}
+              renderItem={renderVirtualMessage}
+              estimatedItemHeight={104}
+              overscan={360}
+              paddingStart={20}
+              paddingEnd={4}
+              horizontalPadding={20}
+              itemGap={16}
+              followOutput={shouldAutoScroll}
+              bottomThreshold={80}
+              onAtBottomChange={handleMessageListAtBottomChange}
+            />
+          ) : (
+            <div
+              ref={normalMessagesListRef}
+              className="debug-messages"
+              onScroll={handleNormalMessageListScroll}
+            >
+              <div className="debug-messages-list">
+                {Array.from(
+                  { length: virtualMessageCount },
+                  (_, index) => (
+                    <div key={getVirtualMessageKey(index)}>
+                      {renderVirtualMessage(index)}
                     </div>
-                    <div className="chat-body">
-                      <div className="chat-meta">
-                        <span className="chat-name">{msg.role === 'user' ? '我' : 'AI 助手'}</span>
-                        <span className="chat-time">
-                          {new Date(msg.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
-                      <div className={`chat-bubble chat-bubble--${msg.role}`}>
-                        {msg.role === 'assistant' ? (
-                          <div className="chat-markdown">
-                            <ReactMarkdown>{msg.content}</ReactMarkdown>
-                          </div>
-                        ) : (
-                          <Paragraph style={{ margin: 0 }}>{msg.content}</Paragraph>
-                        )}
-
-                        {msg.references && msg.references.length > 0 && (
-                          <div className="chat-refs">
-                            <div className="chat-refs-label">
-                              <FileSearchOutlined />
-                              引用了 {msg.references.length} 份文档
-                            </div>
-                            {msg.references.map((ref, idx) => (
-                              <div key={idx} className="chat-ref-item">
-                                <div className="chat-ref-head">
-                                  <Text strong style={{ fontSize: 12 }}>{ref.documentName}</Text>
-                                  <span className="chat-ref-score">
-                                    {Math.round(ref.similarity * 100)}% 相似
-                                  </span>
-                                </div>
-                                <Paragraph
-                                  ellipsis={{ rows: 2 }}
-                                  style={{ margin: 0, fontSize: 12, color: 'var(--c-text-secondary)' }}
-                                >
-                                  {ref.content}
-                                </Paragraph>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-
-                {isStreaming && (
-                  <div className="chat-msg chat-msg--assistant">
-                    <div className="chat-avatar chat-avatar--assistant chat-avatar--streaming">
-                      <RobotOutlined />
-                    </div>
-                    <div className="chat-body">
-                      <div className="chat-meta">
-                        <span className="chat-name">AI 助手</span>
-                        <span className="chat-streaming-label">生成中…</span>
-                      </div>
-                      <div className="chat-bubble chat-bubble--assistant">
-                        <div className="chat-markdown">
-                          <ReactMarkdown>{streamingContent || '…'}</ReactMarkdown>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  ),
                 )}
-                <div ref={chatEndRef} />
-              </>
-            )}
-          </div>
+              </div>
+            </div>
+          )}
 
           {/* 输入区域 */}
           <div className="debug-input-area">
@@ -498,22 +865,32 @@ const Debug: React.FC = () => {
                   // 输入法组合中按回车是选字，不发送
                   if (e.key === 'Enter' && !e.shiftKey && !isComposingRef.current && !e.nativeEvent.isComposing) {
                     e.preventDefault()
-                    handleSendMessage()
+                    void handleSendMessage()
                   }
                 }}
               />
+              {canContinue && !isStreaming && (
+                <Button
+                  icon={<PlayCircleOutlined />}
+                  onClick={handleContinueMessage}
+                  className="debug-send-btn"
+                >
+                  继续
+                </Button>
+              )}
               <Button
-                type="primary"
-                icon={<SendOutlined />}
-                onClick={handleSendMessage}
-                loading={isStreaming}
-                disabled={!input.trim()}
+                type={isStreaming ? 'default' : 'primary'}
+                danger={isStreaming}
+                icon={isStreaming ? <StopOutlined /> : <SendOutlined />}
+                onClick={isStreaming ? handleStopMessage : () => void handleSendMessage()}
+                disabled={!isStreaming && !input.trim()}
                 className="debug-send-btn"
               >
-                发送
+                {isStreaming ? '停止' : '发送'}
               </Button>
             </div>
           </div>
+        </div>
         </div>
       )}
 

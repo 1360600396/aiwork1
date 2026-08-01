@@ -275,7 +275,12 @@ export class AiService {
     return references.some((ref: any) => ref.metadata?.type === 'code' || ref.metadata?.path);
   }
 
-  async chat(userId: string, chatDto: ChatDto, res: Response) {
+  async chat(
+    userId: string,
+    chatDto: ChatDto,
+    res: Response,
+    signal?: AbortSignal,
+  ) {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -284,20 +289,53 @@ export class AiService {
 
     try {
       const startedAt = Date.now();
-      const { message, history = [], sessionId = Date.now().toString(), knowledgeBaseId } = chatDto;
+      const {
+        message,
+        history = [],
+        sessionId = Date.now().toString(),
+        knowledgeBaseId,
+        continuationContent,
+      } = chatDto;
       const llmConfig = this.getLlmConfig();
       activeLlmConfig = llmConfig;
       this.assertLlmConfigured(llmConfig);
 
-      // 1. 保存用户消息（非阻塞，失败不影响对话）
-      this.prisma.chatHistory.create({
-        data: { sessionId, role: 'user', content: message, userId },
-      }).catch((e) => console.error('保存用户消息失败:', e.message));
+      const historyLimit = Number(
+        this.configService.get<string>('CHAT_HISTORY_LIMIT') || 6,
+      );
+
+      // sessionId 存在时，以服务端持久化记录作为上下文的唯一可信来源。
+      // 未传 sessionId 时保留前端 history 兼容旧调用方。
+      const persistedHistory = chatDto.sessionId
+        ? await this.prisma.chatHistory.findMany({
+            where: {
+              sessionId,
+              userId,
+              role: { in: ['user', 'assistant', 'system'] },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: historyLimit,
+            select: { role: true, content: true },
+          })
+        : [];
+      const conversationHistory = chatDto.sessionId
+        ? persistedHistory.reverse()
+        : history.slice(-historyLimit);
+
+      // 1. 保存用户消息。等待落库，确保流结束后立即回溯时记录完整。
+      await this.prisma.chatHistory.create({
+        data: {
+          sessionId,
+          role: 'user',
+          content: message,
+          userId,
+          metadata: JSON.stringify({ knowledgeBaseId: knowledgeBaseId || null }),
+        },
+      });
 
       let context = '';
       let references: any[] = [];
       let hasCodeReferences = false;
-      const historyLimit = Number(this.configService.get<string>('CHAT_HISTORY_LIMIT') || 6);
       const ragTopK = Number(this.configService.get<string>('RAG_TOP_K') || 3);
       const maxContextChars = Number(this.configService.get<string>('RAG_MAX_CONTEXT_CHARS') || 5000);
       const codeMaxContextChars = Number(this.configService.get<string>('CODE_RAG_MAX_CONTEXT_CHARS') || 9000);
@@ -328,7 +366,16 @@ export class AiService {
           content: `你是一个基于知识库回答问题的助手。请参考以下内容回答：\n\n${context}`,
         });
       }
-      messages.push(...history.slice(-historyLimit));
+      messages.push(...conversationHistory);
+      if (
+        continuationContent &&
+        !(
+          conversationHistory[conversationHistory.length - 1]?.role === 'assistant' &&
+          conversationHistory[conversationHistory.length - 1]?.content === continuationContent
+        )
+      ) {
+        messages.push({ role: 'assistant', content: continuationContent });
+      }
       messages.push({ role: 'user', content: message });
 
       // 4. 调用 OpenAI-compatible 流式 API
@@ -343,6 +390,7 @@ export class AiService {
           },
           responseType: 'stream',
           timeout: 30000,
+          signal,
         },
       );
       this.logger.log(
@@ -352,53 +400,118 @@ export class AiService {
       let fullAssistantContent = '';
       let firstTokenLogged = false;
 
-      response.data.on('data', (chunk: Buffer) => {
-        const lines = chunk.toString().split('\n').filter((line) => line.trim() !== '');
-        for (const line of lines) {
-          if (line.includes('[DONE]')) continue;
-          if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6));
-              const content = data.choices[0]?.delta?.content || '';
-              if (content) {
-                if (!firstTokenLogged) {
-                  firstTokenLogged = true;
-                  this.logger.log(`LLM first token in ${Date.now() - llmStartedAt}ms, total=${Date.now() - startedAt}ms`);
+      await new Promise<void>((resolve) => {
+        let settled = false;
+
+        const cleanup = () => {
+          signal?.removeEventListener('abort', handleAbort);
+        };
+
+        const saveAssistantMessage = async (interrupted: boolean) => {
+          if (!fullAssistantContent) return;
+          await this.prisma.chatHistory.create({
+            data: {
+              sessionId,
+              role: 'assistant',
+              content: fullAssistantContent,
+              userId,
+              metadata: JSON.stringify({
+                knowledgeBaseId: knowledgeBaseId || null,
+                interrupted,
+              }),
+            },
+          });
+        };
+
+        const finish = async (interrupted: boolean) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+
+          try {
+            await saveAssistantMessage(interrupted);
+            if (!interrupted && !res.destroyed && !res.writableEnded) {
+              res.write(
+                `data: ${JSON.stringify({
+                  type: 'done',
+                  sessionId,
+                })}\n\n`,
+              );
+              res.end();
+            }
+          } catch (error) {
+            const safeMsg = (
+              error instanceof Error ? error.message : '保存助手消息失败'
+            ).replace(/[\n\r]/g, ' ');
+            this.logger.error(`保存助手消息失败: ${safeMsg}`);
+            if (!res.destroyed && !res.writableEnded) {
+              res.write(
+                `data: ${JSON.stringify({ type: 'error', message: safeMsg })}\n\n`,
+              );
+              res.end();
+            }
+          } finally {
+            resolve();
+          }
+        };
+
+        function handleAbort() {
+          response.data.destroy();
+          void finish(true);
+        }
+
+        signal?.addEventListener('abort', handleAbort, { once: true });
+
+        response.data.on('data', (chunk: Buffer) => {
+          if (settled || signal?.aborted) return;
+          const lines = chunk.toString().split('\n').filter((line) => line.trim() !== '');
+          for (const line of lines) {
+            if (line.includes('[DONE]')) continue;
+            if (line.startsWith('data: ')) {
+              try {
+                const data = JSON.parse(line.slice(6));
+                const content = data.choices[0]?.delta?.content || '';
+                if (content) {
+                  if (!firstTokenLogged) {
+                    firstTokenLogged = true;
+                    this.logger.log(`LLM first token in ${Date.now() - llmStartedAt}ms, total=${Date.now() - startedAt}ms`);
+                  }
+                  fullAssistantContent += content;
+                  if (!res.destroyed && !res.writableEnded) {
+                    res.write(`data: ${JSON.stringify({ type: 'text', content })}\n\n`);
+                  }
                 }
-                fullAssistantContent += content;
-                res.write(`data: ${JSON.stringify({ type: 'text', content })}\n\n`);
+              } catch {
+                // 忽略解析错误
               }
-            } catch {
-              // 忽略解析错误
             }
           }
-        }
-      });
+        });
 
-      response.data.on('end', async () => {
-        // 保存助手回复（非阻塞）
-        this.prisma.chatHistory.create({
-          data: {
-            sessionId,
-            role: 'assistant',
-            content: fullAssistantContent,
-            userId,
-            references: JSON.stringify(references),
-          },
-        }).catch((e) => console.error('保存助手消息失败:', e.message));
+        response.data.on('end', () => {
+          void finish(false);
+        });
 
-        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
-        res.end();
-      });
-
-      response.data.on('error', (err: Error) => {
-        console.error('LLM 流式响应错误:', err.message);
-        const safeMsg = (err.message || '流式响应异常').replace(/[\n\r]/g, ' ');
-        res.write(`data: ${JSON.stringify({ type: 'error', message: safeMsg })}\n\n`);
-        res.end();
+        response.data.on('error', (err: Error) => {
+          if (signal?.aborted) {
+            void finish(true);
+            return;
+          }
+          if (settled) return;
+          settled = true;
+          cleanup();
+          console.error('LLM 流式响应错误:', err.message);
+          const safeMsg = (err.message || '流式响应异常').replace(/[\n\r]/g, ' ');
+          if (!res.destroyed && !res.writableEnded) {
+            res.write(`data: ${JSON.stringify({ type: 'error', message: safeMsg })}\n\n`);
+            res.end();
+          }
+          resolve();
+        });
       });
 
     } catch (error) {
+      if (signal?.aborted) return;
       if (activeLlmConfig) {
         this.logLlmConfig(activeLlmConfig);
       }
@@ -466,7 +579,7 @@ export class AiService {
   }
 
   async getChatHistory(userId: string, sessionId: string) {
-    return this.prisma.chatHistory.findMany({
+    const messages = await this.prisma.chatHistory.findMany({
       where: {
         sessionId,
         userId,
@@ -476,31 +589,87 @@ export class AiService {
         id: true,
         role: true,
         content: true,
-        references: true,
         toolCalls: true,
+        metadata: true,
         createdAt: true,
       },
     });
+
+    return messages.map((item) => ({
+      ...item,
+      toolCalls: this.parseStoredJson(item.toolCalls, []),
+      metadata: this.parseStoredJson(item.metadata, {}),
+    }));
   }
 
   async getAllChatHistories(userId: string, appId?: string) {
-    const where: { userId: string; metadata?: { path: string[]; equals: string } } = { userId };
-    
-    if (appId) {
-      where.metadata = { path: ['appId'], equals: appId };
-    }
-
-    const histories = await this.prisma.chatHistory.groupBy({
-      by: ['sessionId'],
-      where,
-      _max: {
+    const messages = await this.prisma.chatHistory.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        sessionId: true,
+        role: true,
+        content: true,
+        metadata: true,
         createdAt: true,
       },
     });
 
-    return histories.map((h: any) => ({
-      sessionId: h.sessionId,
-      lastMessageAt: h._max.createdAt,
+    const sessions = new Map<
+      string,
+      {
+        sessionId: string;
+        title: string;
+        preview: string;
+        messageCount: number;
+        lastMessageAt: Date;
+        knowledgeBaseId?: string;
+      }
+    >();
+
+    for (const item of messages) {
+      const metadata = this.parseStoredJson<Record<string, unknown>>(
+        item.metadata,
+        {},
+      );
+      if (appId && metadata.appId !== appId) continue;
+
+      const existing = sessions.get(item.sessionId);
+      if (!existing) {
+        sessions.set(item.sessionId, {
+          sessionId: item.sessionId,
+          title: '',
+          preview: item.content.slice(0, 80),
+          messageCount: 1,
+          lastMessageAt: item.createdAt,
+          knowledgeBaseId:
+            typeof metadata.knowledgeBaseId === 'string'
+              ? metadata.knowledgeBaseId
+              : undefined,
+        });
+      } else {
+        existing.messageCount += 1;
+      }
+
+      const session = sessions.get(item.sessionId)!;
+      if (item.role === 'user') {
+        // 当前遍历顺序为倒序，持续覆盖后最终保留首条用户消息作为标题。
+        session.title = item.content.slice(0, 40);
+      }
+    }
+
+    return Array.from(sessions.values()).map((session) => ({
+      ...session,
+      title: session.title || '新对话',
     }));
+  }
+
+  private parseStoredJson<T>(value: string | null, fallback: T): T {
+    if (!value) return fallback;
+    try {
+      return JSON.parse(value) as T;
+    } catch {
+      return fallback;
+    }
   }
 }

@@ -180,6 +180,251 @@ FlowAI Studio 是一个先进的全栈可视化 AI 应用低代码编排平台�
   }
   console.log(`✅ Created or updated demo workflow: ${demoWorkflowName}`);
 
+  const codeReadSkillName = '代码读取';
+  let codeReadSkill = await prisma.skill.findFirst({
+    where: {
+      name: codeReadSkillName,
+      userId: adminUser.id,
+      type: 'builtin',
+      builtinType: 'code_read',
+    },
+  });
+
+  if (!codeReadSkill) {
+    codeReadSkill = await prisma.skill.create({
+      data: {
+        name: codeReadSkillName,
+        description: '读取工作区内的文本代码文件，用于给大模型提供真实代码上下文。',
+        type: 'builtin',
+        builtinType: 'code_read',
+        inputSchema: JSON.stringify({
+          path: 'string',
+          maxBytes: 'number',
+        }),
+        outputSchema: JSON.stringify({
+          path: 'string',
+          size: 'number',
+          truncated: 'boolean',
+          content: 'string',
+        }),
+        isActive: true,
+        userId: adminUser.id,
+      },
+    });
+  } else {
+    codeReadSkill = await prisma.skill.update({
+      where: { id: codeReadSkill.id },
+      data: {
+        description: '读取工作区内的文本代码文件，用于给大模型提供真实代码上下文。',
+        inputSchema: JSON.stringify({
+          path: 'string',
+          maxBytes: 'number',
+        }),
+        outputSchema: JSON.stringify({
+          path: 'string',
+          size: 'number',
+          truncated: 'boolean',
+          content: 'string',
+        }),
+        isActive: true,
+      },
+    });
+  }
+  console.log(`✅ Created or updated demo tool: ${codeReadSkill.name}`);
+
+  const timeSkillName = '显示时间';
+  let timeSkill = await prisma.skill.findFirst({
+    where: {
+      name: timeSkillName,
+      userId: adminUser.id,
+      type: 'builtin',
+      builtinType: 'time',
+    },
+  });
+
+  if (!timeSkill) {
+    timeSkill = await prisma.skill.create({
+      data: {
+        name: timeSkillName,
+        description: '获取当前日期、时间和时间戳。',
+        type: 'builtin',
+        builtinType: 'time',
+        inputSchema: JSON.stringify({}),
+        outputSchema: JSON.stringify({
+          datetime: 'string',
+          timestamp: 'number',
+          date: 'string',
+          time: 'string',
+        }),
+        isActive: true,
+        userId: adminUser.id,
+      },
+    });
+  } else {
+    timeSkill = await prisma.skill.update({
+      where: { id: timeSkill.id },
+      data: {
+        description: '获取当前日期、时间和时间戳。',
+        inputSchema: JSON.stringify({}),
+        outputSchema: JSON.stringify({
+          datetime: 'string',
+          timestamp: 'number',
+          date: 'string',
+          time: 'string',
+        }),
+        isActive: true,
+      },
+    });
+  }
+  console.log(`✅ Created or updated demo tool: ${timeSkill.name}`);
+
+  const fullWorkflowName = '全节点演示：RAG + 工具 + 条件分支';
+  const fullWorkflowNodes = [
+    {
+      id: 'start_all',
+      type: 'start',
+      position: { x: 60, y: 260 },
+      data: {
+        label: '开始',
+        variables: [
+          {
+            key: 'description',
+            value: '演示全部节点如何协作',
+          },
+        ],
+      },
+    },
+    {
+      id: 'userInput_all',
+      type: 'userInput',
+      position: { x: 320, y: 260 },
+      data: {
+        label: '输入问题',
+        inputField: 'question',
+      },
+    },
+    {
+      id: 'rag_all',
+      type: 'rag',
+      position: { x: 580, y: 260 },
+      data: {
+        label: '检索默认知识库',
+        knowledgeBaseId: defaultKb.id,
+        query: '{{userInput_all.question}}',
+        topK: 3,
+        similarityThreshold: 0,
+        strategy: 'hybrid',
+        cacheTtl: 60,
+      },
+    },
+    {
+      id: 'llm_all',
+      type: 'llm',
+      position: { x: 840, y: 260 },
+      data: {
+        label: '判断是否需要调用工具',
+        provider: 'qwen',
+        model: 'qwen-turbo',
+        systemPrompt:
+          '你是 FlowAI Studio 演示助手。如果用户询问当前时间、日期、今天几号或时间戳，你的回答必须以 [CALL_TOOL] 开头，并在标记后用一句话说明需要调用时间工具获取准确信息，不能只输出标记；否则请直接结合知识库资料回答，并且绝对不要输出 [CALL_TOOL]。',
+        userPrompt:
+          '用户问题：{{userInput_all.question}}\n\n知识库检索资料：\n{{rag_all.documents}}',
+        temperature: 0.3,
+        maxTokens: 512,
+      },
+    },
+    {
+      id: 'condition_all',
+      type: 'condition',
+      position: { x: 1100, y: 260 },
+      data: {
+        label: '回答是否要求调用工具',
+        conditions: [
+          {
+            variable: '{{llm_all.result}}',
+            operator: 'contains',
+            value: '[CALL_TOOL]',
+          },
+        ],
+      },
+    },
+    {
+      id: 'skill_all',
+      type: 'skill',
+      position: { x: 1360, y: 120 },
+      data: {
+        label: '获取当前时间',
+        skillId: timeSkill.id,
+        skillType: 'builtin',
+        parameters: {},
+      },
+    },
+    {
+      id: 'output_true_all',
+      type: 'output',
+      position: { x: 1640, y: 120 },
+      data: {
+        label: '输出：工具调用结果',
+        outputValue:
+          '✅ 已根据大模型回答调用时间工具\n\n大模型回答：{{llm_all.result}}\n\n当前时间：{{skill_all.result.datetime}}\n日期：{{skill_all.result.date}}\n时间：{{skill_all.result.time}}\n时间戳：{{skill_all.result.timestamp}}',
+      },
+    },
+    {
+      id: 'output_false_all',
+      type: 'output',
+      position: { x: 1640, y: 400 },
+      data: {
+        label: '输出：模型直接回答',
+        outputValue: '{{llm_all.result}}',
+      },
+    },
+  ];
+
+  const fullWorkflowEdges = [
+    { id: 'edge_all_start_input', source: 'start_all', target: 'userInput_all' },
+    { id: 'edge_all_input_rag', source: 'userInput_all', target: 'rag_all' },
+    { id: 'edge_all_rag_llm', source: 'rag_all', target: 'llm_all' },
+    { id: 'edge_all_llm_condition', source: 'llm_all', target: 'condition_all' },
+    { id: 'edge_all_condition_skill', source: 'condition_all', target: 'skill_all', sourceHandle: 'true', label: '是' },
+    { id: 'edge_all_skill_output', source: 'skill_all', target: 'output_true_all' },
+    {
+      id: 'edge_all_condition_false',
+      source: 'condition_all',
+      target: 'output_false_all',
+      sourceHandle: 'false',
+      label: '否',
+    },
+  ];
+
+  const existingFullWorkflow = await prisma.workflow.findFirst({
+    where: {
+      name: fullWorkflowName,
+      applicationId: demoApp.id,
+    },
+  });
+
+  if (!existingFullWorkflow) {
+    await prisma.workflow.create({
+      data: {
+        name: fullWorkflowName,
+        description: '完整示例：开始 → 用户输入 → RAG → 大模型回答 → 条件判断 → 按需调用时间工具 → 输出。触发工具示例：{"question":"现在几点了？"}',
+        applicationId: demoApp.id,
+        nodes: JSON.stringify(fullWorkflowNodes),
+        edges: JSON.stringify(fullWorkflowEdges),
+      },
+    });
+  } else {
+    await prisma.workflow.update({
+      where: { id: existingFullWorkflow.id },
+      data: {
+        description: '完整示例：开始 → 用户输入 → RAG → 大模型回答 → 条件判断 → 按需调用时间工具 → 输出。触发工具示例：{"question":"现在几点了？"}',
+        nodes: JSON.stringify(fullWorkflowNodes),
+        edges: JSON.stringify(fullWorkflowEdges),
+      },
+    });
+  }
+  console.log(`✅ Created or updated full-node demo workflow: ${fullWorkflowName}`);
+
   console.log(`Seeding finished.`);
 }
 

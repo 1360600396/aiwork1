@@ -95,19 +95,6 @@ const ConfigPanel: React.FC = () => {
             </Form.Item>
           </>
         )
-      case 'agent':
-        return (
-          <>
-            {commonFields}
-            <Form.Item name="role" label="智能体角色" rules={[{ required: true }]}><Input placeholder="例如：研究分析师" /></Form.Item>
-            <Form.Item name="goal" label="任务目标" rules={[{ required: true }]}><Input.TextArea rows={3} placeholder="描述该智能体负责达成的目标" /></Form.Item>
-            <Form.Item name="provider" label="模型服务" initialValue="qwen"><Select options={[{ value: 'qwen', label: '通义千问' }, { value: 'ark', label: '火山方舟' }]} /></Form.Item>
-            <Form.Item name="model" label="模型"><AutoComplete options={[{ value: 'qwen-turbo' }, { value: 'qwen-plus' }, { value: 'doubao-seed-1-6-250615' }]} /></Form.Item>
-            <Form.Item name="instructions" label="执行约束"><Input.TextArea rows={5} placeholder="角色边界、输出格式、协作规则等" /></Form.Item>
-            <Form.Item name="toolIds" label="可用工具"><Select mode="multiple" allowClear options={(Array.isArray(skills) ? skills : []).map(s => ({ value: s.id, label: s.name }))} /></Form.Item>
-            <Form.Item name="maxIterations" label="最大迭代次数" initialValue={3}><InputNumber min={1} max={10} style={{ width: '100%' }} /></Form.Item>
-          </>
-        )
       case 'rag':
         return (
           <>

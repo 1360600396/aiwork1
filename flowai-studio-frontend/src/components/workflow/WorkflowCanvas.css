@@ -27,6 +27,19 @@
   box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.18);
 }
 
+/*
+ * 自定义节点类型名为 output，会命中 React Flow 内置 Output 节点的
+ * 150px 固定宽度和 10px padding。重置这些默认值，让它与 BaseNode
+ * 的统一尺寸保持一致，避免标题和执行状态图标溢出卡片。
+ */
+.react-flow__node-output {
+  width: auto;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+  text-align: left;
+}
+
 /* ---- Node status indicator ---- */
 .node-status {
   width: 8px;
@@ -128,9 +141,19 @@
 }
 
 .react-flow__minimap {
+  right: 14px !important;
+  bottom: 14px !important;
+  z-index: 10;
+  background: var(--c-bg-card);
   border-radius: 8px;
   border: 1px solid var(--c-border);
+  box-shadow: var(--c-shadow-sm);
   overflow: hidden;
+  cursor: grab;
+}
+
+.react-flow__minimap:active {
+  cursor: grabbing;
 }
 
 .canvas-toolbar {

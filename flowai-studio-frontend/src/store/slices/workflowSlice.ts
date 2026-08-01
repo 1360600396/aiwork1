@@ -11,6 +11,12 @@ import {
 } from '@xyflow/react'
 
 import { createParser } from 'eventsource-parser'
+import {
+  UpdateEdgesCommand,
+  UpdateGraphCommand,
+  UpdateNodesCommand,
+  WorkflowCommand,
+} from '../commands/workflowCommands'
 
 export interface WorkflowSlice {
   workflows: Workflow[]
@@ -22,8 +28,8 @@ export interface WorkflowSlice {
   executionStates: Record<string, NodeExecution>
   executionStatus: string | null
   isLoading: boolean
-  historyPast: Array<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] }>
-  historyFuture: Array<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] }>
+  historyPast: WorkflowCommand[]
+  historyFuture: WorkflowCommand[]
   currentExecutionId: string | null
   currentTraceId: string | null
   executionLogs: ExecutionLog[]
@@ -53,6 +59,7 @@ export interface WorkflowSlice {
   streamRunWorkflow: (workflowId: string, inputs: Record<string, any>) => Promise<void>
   deleteWorkflow: (id: string) => Promise<void>
   clearExecutionStates: () => void
+  executeCommand: (command: WorkflowCommand) => void
   undo: () => void
   redo: () => void
   duplicateSelected: () => void
@@ -62,7 +69,17 @@ export interface WorkflowSlice {
 }
 
 let activeStreamController: AbortController | null = null
+let dragStartNodes: WorkflowNode[] | null = null
 const emptyUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimatedCost: 0 }
+const HISTORY_LIMIT = 50
+
+const findSelectedNode = (
+  selectedNode: WorkflowNode | null,
+  nodes: WorkflowNode[],
+): WorkflowNode | null => {
+  if (!selectedNode) return null
+  return nodes.find((node) => node.id === selectedNode.id) || null
+}
 
 export const createWorkflowSlice: StateCreator<WorkflowSlice> = (set, get) => ({
   workflows: [],
@@ -85,54 +102,127 @@ export const createWorkflowSlice: StateCreator<WorkflowSlice> = (set, get) => ({
   setWorkflows: (workflows) => set({ workflows }),
   
   setCurrentWorkflow: (workflow) => {
+    dragStartNodes = null
     if (workflow) {
-      set({ currentWorkflow: workflow, nodes: workflow.nodes, edges: workflow.edges })
+      set({
+        currentWorkflow: workflow,
+        nodes: workflow.nodes,
+        edges: workflow.edges,
+        selectedNode: null,
+        historyPast: [],
+        historyFuture: [],
+        executionStates: {},
+        executionStatus: null,
+        currentExecutionId: null,
+        currentTraceId: null,
+        executionLogs: [],
+        executionUsage: emptyUsage,
+      })
     } else {
-      set({ currentWorkflow: null, nodes: [], edges: [] })
+      set({
+        currentWorkflow: null,
+        nodes: [],
+        edges: [],
+        selectedNode: null,
+        historyPast: [],
+        historyFuture: [],
+        executionStates: {},
+        executionStatus: null,
+        currentExecutionId: null,
+        currentTraceId: null,
+        executionLogs: [],
+        executionUsage: emptyUsage,
+      })
     }
   },
   
-  setNodes: (nodes) => set((state) => ({
-    nodes,
-    historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }],
-    historyFuture: [],
-  })),
+  setNodes: (nodes) => {
+    const state = get()
+    get().executeCommand(new UpdateNodesCommand('更新节点', state.nodes, nodes))
+  },
   
-  setEdges: (edges) => set((state) => ({
-    edges,
-    historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }],
-    historyFuture: [],
-  })),
+  setEdges: (edges) => {
+    const state = get()
+    get().executeCommand(new UpdateEdgesCommand('更新连线', state.edges, edges))
+  },
 
   onNodesChange: (changes) => {
     const state = get()
-    set({ nodes: applyNodeChanges(changes, state.nodes), historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }], historyFuture: [] })
+    const nextNodes = applyNodeChanges(changes, state.nodes)
+    const positionChanges = changes.filter((change) => change.type === 'position')
+    const isOnlyTransientChange = changes.every(
+      (change) => change.type === 'select' || change.type === 'dimensions',
+    )
+
+    if (isOnlyTransientChange) {
+      set({
+        nodes: nextNodes,
+        selectedNode: findSelectedNode(state.selectedNode, nextNodes),
+      })
+      return
+    }
+
+    if (positionChanges.length > 0) {
+      const isDragging = positionChanges.some(
+        (change) => 'dragging' in change && change.dragging === true,
+      )
+
+      if (isDragging) {
+        dragStartNodes ||= state.nodes
+        set({
+          nodes: nextNodes,
+          selectedNode: findSelectedNode(state.selectedNode, nextNodes),
+        })
+        return
+      }
+
+      const beforeNodes = dragStartNodes || state.nodes
+      dragStartNodes = null
+      get().executeCommand(
+        new UpdateNodesCommand('移动节点', beforeNodes, nextNodes),
+      )
+      return
+    }
+
+    dragStartNodes = null
+    get().executeCommand(
+      new UpdateNodesCommand('修改节点', state.nodes, nextNodes),
+    )
   },
 
   onEdgesChange: (changes) => {
     const state = get()
-    set({ edges: applyEdgeChanges(changes, state.edges), historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }], historyFuture: [] })
+    const nextEdges = applyEdgeChanges(changes, state.edges)
+    if (changes.every((change) => change.type === 'select')) {
+      set({ edges: nextEdges })
+      return
+    }
+    get().executeCommand(
+      new UpdateEdgesCommand('修改连线', state.edges, nextEdges),
+    )
   },
 
   onConnect: (connection) => {
     const state = get()
-    set({ edges: addEdge(connection, state.edges), historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }], historyFuture: [] })
+    get().executeCommand(
+      new UpdateEdgesCommand(
+        '连接节点',
+        state.edges,
+        addEdge(connection, state.edges),
+      ),
+    )
   },
   
   setSelectedNode: (node) => set({ selectedNode: node }),
   
   updateNodeData: (nodeId, data) => {
-    set((state) => ({
-      historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }],
-      historyFuture: [],
-      nodes: state.nodes.map((node) =>
-        node.id === nodeId ? { ...node, data: { ...node.data, ...data } } : node
-      ),
-      // 如果当前选中的是这个节点，同步更新选中的节点数据
-      selectedNode: state.selectedNode?.id === nodeId 
-        ? { ...state.selectedNode, data: { ...state.selectedNode.data, ...data } }
-        : state.selectedNode
-    }));
+    const state = get()
+    const nextNodes = state.nodes.map((node) =>
+      node.id === nodeId ? { ...node, data: { ...node.data, ...data } } : node
+    )
+    get().executeCommand(
+      new UpdateNodesCommand('更新节点配置', state.nodes, nextNodes),
+    )
   },
   
   setCanvasZoom: (zoom) => set({ canvasZoom: zoom }),
@@ -245,7 +335,22 @@ export const createWorkflowSlice: StateCreator<WorkflowSlice> = (set, get) => ({
     try {
       const response = await request.get(`/workflows/${id}`) as any
       const workflow = response.data as Workflow
-      set({ currentWorkflow: workflow, nodes: workflow.nodes || [], edges: workflow.edges || [], isLoading: false, historyPast: [], historyFuture: [] })
+      dragStartNodes = null
+      set({
+        currentWorkflow: workflow,
+        nodes: workflow.nodes || [],
+        edges: workflow.edges || [],
+        selectedNode: null,
+        isLoading: false,
+        historyPast: [],
+        historyFuture: [],
+        executionStates: {},
+        executionStatus: null,
+        currentExecutionId: null,
+        currentTraceId: null,
+        executionLogs: [],
+        executionUsage: emptyUsage,
+      })
       return workflow
     } catch (error) {
       set({ isLoading: false })
@@ -317,18 +422,43 @@ export const createWorkflowSlice: StateCreator<WorkflowSlice> = (set, get) => ({
 
   clearExecutionStates: () => set({ executionStates: {}, executionLogs: [], executionUsage: emptyUsage }),
 
+  executeCommand: (command) => {
+    const state = get()
+    const graph = command.execute({ nodes: state.nodes, edges: state.edges })
+    set({
+      ...graph,
+      selectedNode: findSelectedNode(state.selectedNode, graph.nodes),
+      historyPast: [...state.historyPast, command].slice(-HISTORY_LIMIT),
+      historyFuture: [],
+    })
+  },
+
   undo: () => {
     const state = get()
-    const previous = state.historyPast[state.historyPast.length - 1]
-    if (!previous) return
-    set({ nodes: previous.nodes, edges: previous.edges, historyPast: state.historyPast.slice(0, -1), historyFuture: [{ nodes: state.nodes, edges: state.edges }, ...state.historyFuture].slice(0, 50) })
+    const command = state.historyPast[state.historyPast.length - 1]
+    if (!command) return
+    dragStartNodes = null
+    const graph = command.undo({ nodes: state.nodes, edges: state.edges })
+    set({
+      ...graph,
+      selectedNode: findSelectedNode(state.selectedNode, graph.nodes),
+      historyPast: state.historyPast.slice(0, -1),
+      historyFuture: [command, ...state.historyFuture].slice(0, HISTORY_LIMIT),
+    })
   },
 
   redo: () => {
     const state = get()
-    const next = state.historyFuture[0]
-    if (!next) return
-    set({ nodes: next.nodes, edges: next.edges, historyPast: [...state.historyPast, { nodes: state.nodes, edges: state.edges }].slice(-50), historyFuture: state.historyFuture.slice(1) })
+    const command = state.historyFuture[0]
+    if (!command) return
+    dragStartNodes = null
+    const graph = command.execute({ nodes: state.nodes, edges: state.edges })
+    set({
+      ...graph,
+      selectedNode: findSelectedNode(state.selectedNode, graph.nodes),
+      historyPast: [...state.historyPast, command].slice(-HISTORY_LIMIT),
+      historyFuture: state.historyFuture.slice(1),
+    })
   },
 
   duplicateSelected: () => {
@@ -338,14 +468,34 @@ export const createWorkflowSlice: StateCreator<WorkflowSlice> = (set, get) => ({
     const idMap = new Map(selected.map((node) => [node.id, `${node.type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`]))
     const copies = selected.map((node) => ({ ...node, id: idMap.get(node.id)!, position: { x: node.position.x + 40, y: node.position.y + 40 }, selected: true }))
     const copiedEdges = state.edges.filter((edge) => idMap.has(edge.source) && idMap.has(edge.target)).map((edge) => ({ ...edge, id: `edge_${Date.now()}_${Math.random()}`, source: idMap.get(edge.source)!, target: idMap.get(edge.target)! }))
-    set({ nodes: [...state.nodes.map((node) => ({ ...node, selected: false })), ...copies], edges: [...state.edges, ...copiedEdges], historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }], historyFuture: [] })
+    get().executeCommand(
+      new UpdateGraphCommand(
+        '复制节点',
+        { nodes: state.nodes, edges: state.edges },
+        {
+          nodes: [...state.nodes.map((node) => ({ ...node, selected: false })), ...copies],
+          edges: [...state.edges, ...copiedEdges],
+        },
+      ),
+    )
   },
 
   deleteSelected: () => {
     const state = get()
     const ids = new Set(state.nodes.filter((node) => node.selected).map((node) => node.id))
     if (!ids.size && !state.edges.some((edge) => edge.selected)) return
-    set({ nodes: state.nodes.filter((node) => !ids.has(node.id)), edges: state.edges.filter((edge) => !edge.selected && !ids.has(edge.source) && !ids.has(edge.target)), selectedNode: null, historyPast: [...state.historyPast.slice(-49), { nodes: state.nodes, edges: state.edges }], historyFuture: [] })
+    get().executeCommand(
+      new UpdateGraphCommand(
+        '删除选中内容',
+        { nodes: state.nodes, edges: state.edges },
+        {
+          nodes: state.nodes.filter((node) => !ids.has(node.id)),
+          edges: state.edges.filter(
+            (edge) => !edge.selected && !ids.has(edge.source) && !ids.has(edge.target),
+          ),
+        },
+      ),
+    )
   },
 
   cancelExecution: async () => {

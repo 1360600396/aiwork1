@@ -44,7 +44,7 @@ export interface CreateAppForm {
 }
 
 // 工作流相关类型
-export type NodeType = 'start' | 'userInput' | 'llm' | 'agent' | 'rag' | 'skill' | 'condition' | 'output'
+export type NodeType = 'start' | 'userInput' | 'llm' | 'rag' | 'skill' | 'condition' | 'output'
 
 export interface BaseNodeData {
   label: string
@@ -66,16 +66,6 @@ export interface LLMNodeData extends BaseNodeData {
   userPrompt: string
   temperature: number
   maxTokens: number
-}
-
-export interface AgentNodeData extends BaseNodeData {
-  provider?: 'ark' | 'qwen'
-  role: string
-  goal: string
-  model: string
-  instructions: string
-  maxIterations: number
-  toolIds: string[]
 }
 
 export interface RAGNodeData extends BaseNodeData {
@@ -105,7 +95,6 @@ export type WorkflowNodeData =
   | StartNodeData 
   | UserInputNodeData 
   | LLMNodeData 
-  | AgentNodeData
   | RAGNodeData 
   | SkillNodeData 
   | ConditionNodeData 

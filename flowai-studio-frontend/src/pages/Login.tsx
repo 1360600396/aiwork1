@@ -46,9 +46,9 @@ const Login: React.FC = () => {
 
   return (
     <div className="auth-page">
-      {/* Left brand panel */}
-      <div className="auth-brand">
-        <div className="auth-brand-content">
+        {/* Left brand panel */}
+        <div className="auth-brand">
+          <div className="auth-brand-content">
           <div className="auth-brand-logo">✦</div>
           <h1 className="auth-brand-title">FlowAI Studio</h1>
           <p className="auth-brand-desc">

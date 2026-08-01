@@ -36,5 +36,8 @@ export class ChatDto {
   @IsOptional()
   @IsUUID('4', { message: 'Invalid knowledge base ID' })
   knowledgeBaseId?: string;
-}
 
+  @IsOptional()
+  @IsString({ message: 'Continuation content must be a string' })
+  continuationContent?: string;
+}

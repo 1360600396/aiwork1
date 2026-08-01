@@ -4,7 +4,8 @@ import { ReactFlow,
   Controls, 
   MiniMap, 
   useReactFlow,
-  Panel
+  Panel,
+  NodeChange,
 } from '@xyflow/react'
 import { Button, Tooltip } from 'antd'
 import { CopyOutlined, DeleteOutlined, RedoOutlined, UndoOutlined } from '@ant-design/icons'
@@ -17,7 +18,6 @@ import RAGNode from './nodes/RAGNode'
 import SkillNode from './nodes/SkillNode'
 import ConditionNode from './nodes/ConditionNode'
 import OutputNode from './nodes/OutputNode'
-import AgentNode from './nodes/AgentNode'
 import { NodeType, WorkflowNode } from '../../types'
 import './WorkflowCanvas.css'
 
@@ -30,7 +30,6 @@ const nodeTypes = {
   skill: SkillNode,
   condition: ConditionNode,
   output: OutputNode,
-  agent: AgentNode,
 }
 
 const createNodeData = (type: NodeType): WorkflowNode['data'] => {
@@ -48,11 +47,6 @@ const createNodeData = (type: NodeType): WorkflowNode['data'] => {
         userPrompt: '',
         temperature: 0.7,
         maxTokens: 1024,
-      }
-    case 'agent':
-      return {
-        label: '智能体', role: '任务执行专家', goal: '', provider: 'qwen', model: 'qwen-turbo',
-        instructions: '', maxIterations: 3, toolIds: [],
       }
     case 'rag':
       return {
@@ -82,7 +76,7 @@ const WorkflowCanvas: React.FC = () => {
   const { 
     nodes, 
     edges, 
-    onNodesChange,
+    onNodesChange: applyNodesChange,
     onEdgesChange,
     onConnect,
     setNodes,
@@ -97,7 +91,55 @@ const WorkflowCanvas: React.FC = () => {
   } = useStore()
 
   const reactFlowWrapper = useRef<HTMLDivElement>(null)
+  const pendingNodeChangesRef = useRef<NodeChange<WorkflowNode>[] | null>(null)
+  const nodeChangeFrameRef = useRef<number | null>(null)
   const { screenToFlowPosition } = useReactFlow()
+
+  const flushPendingNodeChanges = useCallback(() => {
+    if (nodeChangeFrameRef.current !== null) {
+      cancelAnimationFrame(nodeChangeFrameRef.current)
+      nodeChangeFrameRef.current = null
+    }
+
+    const pendingChanges = pendingNodeChangesRef.current
+    pendingNodeChangesRef.current = null
+    if (pendingChanges) {
+      applyNodesChange(pendingChanges)
+    }
+  }, [applyNodesChange])
+
+  const onNodesChange = useCallback(
+    (changes: NodeChange<WorkflowNode>[]) => {
+      const isDragging = changes.some(
+        (change) =>
+          change.type === 'position' &&
+          change.dragging === true,
+      )
+
+      if (!isDragging) {
+        // 先提交最后一帧拖拽位置，再处理 dragging=false 等最终事件，
+        // 保证最终坐标和撤销历史都使用完整状态。
+        flushPendingNodeChanges()
+        applyNodesChange(changes)
+        return
+      }
+
+      // 同一动画帧内只保留最新一批位置变化，避免每个 pointermove
+      // 都触发一次 Zustand 更新和受控 React Flow 重渲染。
+      pendingNodeChangesRef.current = changes
+      if (nodeChangeFrameRef.current !== null) return
+
+      nodeChangeFrameRef.current = requestAnimationFrame(() => {
+        nodeChangeFrameRef.current = null
+        const pendingChanges = pendingNodeChangesRef.current
+        pendingNodeChangesRef.current = null
+        if (pendingChanges) {
+          applyNodesChange(pendingChanges)
+        }
+      })
+    },
+    [applyNodesChange, flushPendingNodeChanges],
+  )
 
   const onNodeClick = useCallback((event: React.MouseEvent, node: any) => {
     setSelectedNode(node)
@@ -150,6 +192,14 @@ const WorkflowCanvas: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [undo, redo, duplicateSelected, deleteSelected])
 
+  useEffect(() => {
+    return () => {
+      if (nodeChangeFrameRef.current !== null) {
+        cancelAnimationFrame(nodeChangeFrameRef.current)
+      }
+    }
+  }, [])
+
   return (
     <div className="workflow-canvas" ref={reactFlowWrapper}>
       <ReactFlow
@@ -163,15 +213,22 @@ const WorkflowCanvas: React.FC = () => {
         onDrop={onDrop}
         nodeTypes={nodeTypes}
         fitView
-        selectionOnDrag
-        panOnDrag={[1, 2]}
+        selectionOnDrag={false}
+        selectionKeyCode="Shift"
+        panOnDrag={[0, 1, 2]}
         multiSelectionKeyCode={["Meta", "Control", "Shift"]}
         deleteKeyCode={null}
         attributionPosition="top-right"
       >
         <Background color="#f0f0f0" gap={16} />
         <Controls />
-        <MiniMap />
+        <MiniMap
+          position="bottom-right"
+          pannable
+          zoomable
+          nodeColor="#c4b5fd"
+          maskColor="rgba(124, 58, 237, 0.10)"
+        />
         <Panel position="top-left" className="canvas-toolbar">
           <Tooltip title="撤销 (⌘/Ctrl+Z)"><Button size="small" icon={<UndoOutlined />} disabled={!historyPast.length} onClick={undo} /></Tooltip>
           <Tooltip title="重做 (⌘/Ctrl+Y)"><Button size="small" icon={<RedoOutlined />} disabled={!historyFuture.length} onClick={redo} /></Tooltip>
